@@ -355,6 +355,8 @@ pub struct WinqConfig {
     pub audio: WinqAudio,
     pub clipboard: bool,
     pub video_decode: bool,
+    pub usb_tablet: bool,
+    pub preferred_resolution: (u32, u32),
     pub shared_folders: Vec<SharedFolder>,
     pub boot: WinqBoot,
 }
@@ -367,6 +369,8 @@ impl Default for WinqConfig {
             audio: WinqAudio::default(),
             clipboard: true,
             video_decode: false,
+            usb_tablet: false,
+            preferred_resolution: (1920, 1080),
             shared_folders: Vec::new(),
             boot: WinqBoot::default(),
         }

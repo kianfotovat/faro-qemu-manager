@@ -749,7 +749,7 @@ fn build_vga_args(arch: Arch, vga_type: &str) -> Vec<String> {
 }
 
 fn extend_winq_display(args: &mut Vec<String>, winq: &WinqConfig) -> Result<(), String> {
-    let gpu = if winq.venus {
+    let mut gpu = if winq.venus {
         if !(1..=16).contains(&winq.host_memory_gib) {
             return Err("WINQ-EMU GPU host memory must be between 1 and 16 GiB".into());
         }
@@ -757,8 +757,13 @@ fn extend_winq_display(args: &mut Vec<String>, winq: &WinqConfig) -> Result<(), 
     } else {
         "virtio-vga-gl".into()
     };
+    let (width, height) = winq.preferred_resolution;
+    if !(320..=8192).contains(&width) || !(200..=8192).contains(&height) {
+        return Err("The preferred WINQ-EMU resolution is outside the VirtIO GPU display range".into());
+    }
+    gpu.push_str(&format!(",xres={width},yres={height}"));
     args.extend(["-vga".into(), "none".into(), "-device".into(), gpu]);
-    args.extend(["-L", "share", "-display", "sdl,gl=on"].map(String::from));
+    args.extend(["-L", "share", "-display", "sdl,gl=on,grab-mod=rctrl"].map(String::from));
     for device in match winq.audio {
         WinqAudio::Virtio => &["virtio-sound-pci"][..],
         WinqAudio::Hda => &["intel-hda", "hda-duplex"],
@@ -841,7 +846,7 @@ mod tests {
         let mut vm = VmConfig::new_winq("Linux");
         let win10 = build_qemu_args_for_host(&vm, None, Some((10, 19045))).unwrap();
         assert_eq!(win10[1], "q35,accel=whpx,kernel-irqchip=off");
-        assert!(win10.iter().any(|arg| arg == "sdl,gl=on"));
+        assert!(win10.iter().any(|arg| arg == "sdl,gl=on,grab-mod=rctrl"));
 
         let win11 = build_qemu_args_for_host(&vm, None, Some((10, 22631))).unwrap();
         assert_eq!(win11[1], "q35,accel=whpx");
@@ -1002,7 +1007,14 @@ fn build_qemu_args_for_host(
     // elsewhere QEMU answers "No 'usb-bus' bus found for device 'usb-tablet'",
     // so the controller is named explicitly.
     let has_tablet = vm.extra_args.contains("tablet") || vm.extra_args.contains("mouse");
-    if !has_tablet && (winq.is_some() || !vga_type.eq_ignore_ascii_case("none")) {
+    if let Some(winq) = winq {
+        if !vm.extra_args.split_whitespace().any(|arg| arg == "-usb") {
+            args.push("-usb".to_string());
+        }
+        if winq.usb_tablet && !has_tablet {
+            args.extend(["-device".into(), "usb-tablet".into()]);
+        }
+    } else if !has_tablet && !vga_type.eq_ignore_ascii_case("none") {
         match vm.arch {
             Arch::X86_64 | Arch::I386 => args.push("-usb".to_string()),
             _ => {

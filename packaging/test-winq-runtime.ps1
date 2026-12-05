@@ -28,7 +28,7 @@ try {
     Confirm-Help '-display' '(?m)^\s*sdl\s*$'
     Confirm-Help '-chardev' 'qemu-vdagent'
     $gpu = & $qemu -device 'virtio-vga-gl,help' 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0 -or $gpu -notmatch '(?s)(?=.*blob)(?=.*hostmem)(?=.*venus)') {
+    if ($LASTEXITCODE -ne 0 -or $gpu -notmatch '(?s)(?=.*blob)(?=.*hostmem)(?=.*venus)(?=.*xres)(?=.*yres)') {
         throw "Missing WINQ-EMU GPU properties: $gpu"
     }
     $disk = Join-Path $scratch 'disk.qcow2'

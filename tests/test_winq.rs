@@ -1,6 +1,8 @@
 use std::path::Path;
 
-use faro_qem::config::{DriveConfig, DriveFormat, DriveInterface, SharedFolder, VmConfig, WinqBoot};
+use faro_qem::config::{
+    DriveConfig, DriveFormat, DriveInterface, SharedFolder, VmConfig, WinqBoot, WinqConfig,
+};
 use faro_qem::i18n::I18n;
 use faro_qem::preflight::validate_winq_media;
 use faro_qem::qemu::{build_qemu_args, bundled_winq, create_disk_image, winq_command, UefiFirmware};
@@ -8,6 +10,15 @@ use faro_qem::ui::wizard::WizardState;
 
 fn values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
     args.windows(2).filter(|pair| pair[0] == flag).map(|pair| pair[1].as_str()).collect()
+}
+
+#[test]
+fn previous_winq_profiles_get_capture_and_preferred_resolution_defaults() {
+    let profile: WinqConfig =
+        serde_json::from_str(r#"{"venus":true,"host_memory_gib":8}"#).unwrap();
+    assert!(!profile.usb_tablet);
+    assert_eq!(profile.preferred_resolution, (1920, 1080));
+    assert_eq!(profile.host_memory_gib, 8);
 }
 
 #[test]
@@ -31,13 +42,14 @@ fn accelerated_wizard_preserves_launcher_contract_and_boot_order() {
     assert_eq!(values(&args, "-machine"), ["q35,accel=whpx"]);
     assert_eq!(values(&args, "-cpu"), ["host"]);
     assert_eq!(values(&args, "-vga"), ["none"]);
-    assert_eq!(values(&args, "-display"), ["sdl,gl=on"]);
+    assert_eq!(values(&args, "-display"), ["sdl,gl=on,grab-mod=rctrl"]);
     assert_eq!(values(&args, "-L"), ["share"]);
     assert_eq!(values(&args, "-chardev"), ["qemu-vdagent,id=vdagent,name=vdagent,clipboard=on"]);
     let devices = values(&args, "-device");
-    assert!(devices.contains(&"virtio-vga-gl,blob=on,hostmem=4G,venus=on"));
+    assert!(devices.contains(&"virtio-vga-gl,blob=on,hostmem=4G,venus=on,xres=1920,yres=1080"));
     assert!(devices.contains(&"virtserialport,chardev=vdagent,id=vdagent,name=com.redhat.spice.0"));
     assert!(devices.contains(&"virtio-sound-pci"));
+    assert!(!devices.contains(&"usb-tablet"));
     assert!(devices.contains(&"ide-cd,drive=faro-cdrom-0,bus=ide.0,unit=0,bootindex=0"));
     assert!(devices.contains(&"virtio-blk-pci,drive=faro-drive-1,bootindex=1"));
     assert!(values(&args, "-drive").iter().any(|drive| drive.contains("Linux,, installer.iso")));
@@ -65,13 +77,16 @@ fn virgl_only_and_optional_integrations_follow_the_profile() {
     profile.venus = false;
     profile.clipboard = false;
     profile.video_decode = true;
+    profile.usb_tablet = true;
+    profile.preferred_resolution = (2560, 1440);
     profile.shared_folders.push(SharedFolder { path, tag: "shared".into(), security_model: "mapped-xattr".into() });
     vm.display.fullscreen = true;
     let cmd = winq_command(Path::new("backend/bin/qemu-system-x86_64w.exe"), profile);
     assert_eq!(cmd.get_current_dir().unwrap(), Path::new("backend/bin"));
     assert!(cmd.get_envs().any(|(key, value)| key == "WINQ_VAAPI" && value.is_some_and(|v| v == "1")));
     let args = build_qemu_args(&vm, None).unwrap();
-    assert!(values(&args, "-device").contains(&"virtio-vga-gl"));
+    assert!(values(&args, "-device").contains(&"virtio-vga-gl,xres=2560,yres=1440"));
+    assert!(values(&args, "-device").contains(&"usb-tablet"));
     assert!(values(&args, "-device").contains(&"virtio-9p-pci,fsdev=fsdev0,mount_tag=shared"));
     assert!(values(&args, "-fsdev")[0].contains("My,, Share"));
     assert!(values(&args, "-chardev").is_empty());
@@ -128,7 +143,7 @@ fn rejects_empty_installer_and_accepts_efi_only_media_with_uefi() {
     };
     let args = build_qemu_args(&uefi, Some(&firmware)).unwrap();
     assert_eq!(values(&args, "-machine"), ["q35,accel=whpx"]);
-    assert_eq!(values(&args, "-display"), ["sdl,gl=on"]);
+    assert_eq!(values(&args, "-display"), ["sdl,gl=on,grab-mod=rctrl"]);
     let drives = values(&args, "-drive");
     assert!(drives.iter().any(|arg| arg.starts_with("if=pflash,format=raw,unit=0,readonly=on,file=")));
     assert!(drives.iter().any(|arg| arg.starts_with("if=pflash,format=raw,unit=1,file=") && arg.ends_with("-nvram.fd")));

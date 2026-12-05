@@ -101,6 +101,21 @@ impl<'a> VmDetailView<'a> {
         let i18n = self.i18n;
         card_frame(ui.visuals()).show(ui, |ui| {
             ui.label("WINQ-EMU · SDL · VirGL");
+            ui.horizontal(|ui| {
+                ui.label(i18n.t("winq_preferred_resolution"));
+                let (width, height) = winq.preferred_resolution;
+                egui::ComboBox::from_id_salt("winq_preferred_resolution")
+                    .selected_text(format!("{width} × {height}"))
+                    .show_ui(ui, |ui| {
+                        for (width, height) in [(1280, 800), (1920, 1080), (2560, 1440), (3840, 2160)] {
+                            ui.selectable_value(
+                                &mut winq.preferred_resolution,
+                                (width, height),
+                                format!("{width} × {height}"),
+                            );
+                        }
+                    });
+            });
             ui.label(i18n.t("winq_refresh"));
             ui.checkbox(&mut winq.venus, i18n.t("winq_venus"));
             ui.add_enabled_ui(winq.venus, |ui| {
@@ -110,6 +125,12 @@ impl<'a> VmDetailView<'a> {
                 });
             });
             ui.checkbox(&mut self.vm.display.fullscreen, i18n.t("fullscreen"));
+            ui.checkbox(&mut winq.usb_tablet, i18n.t("winq_usb_tablet"));
+            ui.label(i18n.t(if winq.usb_tablet {
+                "winq_tablet_input"
+            } else {
+                "winq_captured_input"
+            }));
             ui.checkbox(&mut winq.clipboard, i18n.t("winq_clipboard"));
             ui.checkbox(&mut winq.video_decode, i18n.t("winq_video_decode"));
             ui.horizontal(|ui| {
