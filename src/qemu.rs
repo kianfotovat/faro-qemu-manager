@@ -797,6 +797,62 @@ fn extend_winq_display(args: &mut Vec<String>, winq: &WinqConfig) -> Result<(), 
     Ok(())
 }
 
+#[cfg(windows)]
+fn windows_version() -> Option<(u32, u32)> {
+    #[repr(C)]
+    struct VersionInfo {
+        size: u32,
+        major: u32,
+        minor: u32,
+        build: u32,
+        platform: u32,
+        service_pack: [u16; 128],
+    }
+
+    #[link(name = "ntdll")]
+    extern "system" {
+        fn RtlGetVersion(version: *mut VersionInfo) -> i32;
+    }
+
+    let mut version = VersionInfo {
+        size: std::mem::size_of::<VersionInfo>() as u32,
+        major: 0,
+        minor: 0,
+        build: 0,
+        platform: 0,
+        service_pack: [0; 128],
+    };
+    // SAFETY: VersionInfo matches RTL_OSVERSIONINFOW and its size is initialized.
+    let status = unsafe { RtlGetVersion(&mut version) };
+    (status == 0).then_some((version.major, version.build))
+}
+
+#[cfg(not(windows))]
+fn windows_version() -> Option<(u32, u32)> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn winq_uses_the_legacy_interrupt_workaround_only_for_bios_on_windows_10() {
+        let mut vm = VmConfig::new_winq("Linux");
+        let win10 = build_qemu_args_for_host(&vm, None, Some((10, 19045))).unwrap();
+        assert_eq!(win10[1], "q35,accel=whpx,kernel-irqchip=off");
+        assert!(win10.iter().any(|arg| arg == "sdl,gl=on"));
+
+        let win11 = build_qemu_args_for_host(&vm, None, Some((10, 22631))).unwrap();
+        assert_eq!(win11[1], "q35,accel=whpx");
+
+        vm.firmware = Firmware::Uefi { nvram: "nvram.fd".into() };
+        let firmware = UefiFirmware { code: "code.fd".into(), vars_template: "vars.fd".into() };
+        let uefi = build_qemu_args_for_host(&vm, Some(&firmware), Some((10, 19045))).unwrap();
+        assert_eq!(uefi[1], "q35,accel=whpx");
+    }
+}
+
 /// Construct command-line arguments to launch QEMU for the given `VmConfig`.
 ///
 /// `uefi` is the firmware pair the caller resolved, which is also how the
@@ -808,6 +864,14 @@ fn extend_winq_display(args: &mut Vec<String>, winq: &WinqConfig) -> Result<(), 
 /// installed under BIOS can never boot again once the firmware is found, so
 /// the quiet fallback destroys exactly the installation it was meant to save.
 pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec<String>, String> {
+    build_qemu_args_for_host(vm, uefi, vm.winq.as_ref().and_then(|_| windows_version()))
+}
+
+fn build_qemu_args_for_host(
+    vm: &VmConfig,
+    uefi: Option<&UefiFirmware>,
+    windows: Option<(u32, u32)>,
+) -> Result<Vec<String>, String> {
     let winq = vm.winq.as_ref();
     if winq.is_some() && vm.arch != Arch::X86_64 {
         return Err("The WINQ-EMU profile requires an x86-64 VM".into());
@@ -830,8 +894,16 @@ pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec
         vm.machine_type.trim()
     };
     let accel_flag = if winq.is_some() { "whpx" } else { resolve_accelerator(vm.accel) };
+    let mut machine = format!("{machine_type},accel={accel_flag}");
+    // On Windows 10, WHPX's interrupt controller can fail to wake BIOS guests.
+    if winq.is_some()
+        && matches!(vm.firmware, Firmware::Bios { .. })
+        && matches!(windows, Some((10, 10240..=21999)))
+    {
+        machine.push_str(",kernel-irqchip=off");
+    }
     args.push("-machine".to_string());
-    args.push(format!("{},accel={}", machine_type, accel_flag));
+    args.push(machine);
 
     // 2. CPU model and core count
     let cpu_model = if winq.is_some() { "host" } else { vm.cpu_model.trim() };

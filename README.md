@@ -34,6 +34,7 @@ FARO discovers the backend beside the executable. The portable marker keeps the 
 
 - If the runtime is reported missing, extract the full ZIP. The frontend-only artifact is intended for development. Existing generic VMs can use a QEMU directory chosen in **Settings**.
 - If WHPX initialization fails, check that CPU virtualization and Windows Hypervisor Platform are enabled. Reboot after enabling the Windows feature.
+- On a Windows 10 host, the WINQ-EMU BIOS profile uses QEMU's interrupt controller to prevent the installer boot menu from freezing. WHPX CPU virtualization and accelerated SDL graphics stay enabled.
 - If the guest boots but Vulkan applications fail, check the host GPU driver and guest Mesa version, then try VirGL-only mode.
 - If Linux returns to the installer after reboot, stop the VM and eject the ISO, or select **Virtual disks first** in **Storage**.
 - If an installation ISO fails the media check, select the complete download. For UEFI-only media, choose **System → Firmware → UEFI** while the VM is stopped.

@@ -42,7 +42,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Test arguments, persistence, wizard and QMP without a backend
         run: >-
-          cargo test --release --no-fail-fast
+          cargo test --release --no-fail-fast --lib
           --test test_winq --test test_qemu_args --test test_qemu_capabilities
           --test test_config --test test_config_resilience --test test_wizard
           --test test_preflight --test test_qmp --test test_runstate
