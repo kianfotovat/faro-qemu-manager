@@ -78,7 +78,7 @@ fn runtime_detection_requires_the_bundled_layout_and_disk_creation_never_replace
     let temp = tempfile::tempdir().unwrap();
     let runtime = temp.path().join("WINQ-EMU").join("bin");
     std::fs::create_dir_all(runtime.join("share")).unwrap();
-    for file in ["qemu-system-x86_64w.exe", "qemu-img.exe", "SDL2.dll", "libvirglrenderer-1.dll", "libspice-server-1.dll"] {
+    for file in ["qemu-system-x86_64w.exe", "qemu-img.exe", "SDL2.dll", "SDL3.dll", "libvirglrenderer-1.dll", "libspice-server-1.dll"] {
         std::fs::write(runtime.join(file), []).unwrap();
     }
     assert_eq!(bundled_winq(temp.path()), None);

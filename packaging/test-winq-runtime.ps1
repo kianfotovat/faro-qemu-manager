@@ -25,13 +25,14 @@ try {
     Write-Host $version.Trim()
     Confirm-Help '-accel' 'whpx'
     Confirm-Help '-device' '(?s)(?=.*virtio-vga-gl)(?=.*virtio-9p-pci)(?=.*virtio-sound-pci)(?=.*hda-duplex)(?=.*AC97)'
-    Confirm-Help '-display' '(?m)^sdl\s*$'
+    Confirm-Help '-display' '(?m)^\s*sdl\s*$'
     Confirm-Help '-chardev' 'qemu-vdagent'
     $gpu = & $qemu -device 'virtio-vga-gl,help' 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0 -or $gpu -notmatch '(?s)(?=.*blob)(?=.*hostmem)(?=.*venus)') {
         throw "Missing WINQ-EMU GPU properties: $gpu"
     }
     $disk = Join-Path $scratch 'disk.qcow2'
+    New-Item -ItemType File -Path $disk | Out-Null
     & $img create -f qcow2 $disk 1G
     if ($LASTEXITCODE -ne 0) { throw 'qemu-img create failed' }
     & $img resize -f qcow2 $disk 2G
@@ -49,7 +50,6 @@ try {
     $id = [guid]::NewGuid().ToString()
     $iso = Join-Path $scratch 'installer.iso'
     [IO.File]::WriteAllBytes($iso, [byte[]]::new(2048))
-    $stderr = Join-Path $scratch 'qemu.stderr.log'
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Bin 'qemu-system-x86_64w.exe'))
     $start.WorkingDirectory = $Bin
     $start.UseShellExecute = $false

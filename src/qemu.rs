@@ -181,6 +181,7 @@ pub fn bundled_winq(exe_dir: &Path) -> Option<PathBuf> {
         "qemu-system-x86_64w.exe",
         "qemu-img.exe",
         "SDL2.dll",
+        "SDL3.dll",
         "libvirglrenderer-1.dll",
         "libspice-server-1.dll",
         "share/bios-256k.bin",

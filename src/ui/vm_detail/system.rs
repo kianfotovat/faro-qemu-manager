@@ -28,6 +28,18 @@ impl<'a> VmDetailView<'a> {
                 .num_columns(2)
                 .spacing([20.0, 14.0])
                 .show(ui, |ui| {
+                    if self.vm.winq.is_some() {
+                        for (key, value) in [
+                            ("arch", "x86_64"),
+                            ("machine", "Q35"),
+                            ("accel", "WHPX"),
+                            ("cpu", "host"),
+                        ] {
+                            ui.label(egui::RichText::new(self.i18n.t(key)).strong());
+                            ui.label(value);
+                            ui.end_row();
+                        }
+                    } else {
                     // 1. Architecture
                     ui.label(egui::RichText::new(self.i18n.t("arch")).strong());
                     let old_arch = self.vm.arch;
@@ -156,6 +168,7 @@ impl<'a> VmDetailView<'a> {
                     });
                     ui.end_row();
 
+                    }
                     // 5. CPU cores. One control: type into it, or drag it.
                     // A slider, a field and a row of presets used to offer
                     // the same value three ways, with the label repeated
@@ -193,6 +206,9 @@ impl<'a> VmDetailView<'a> {
 
                     // 7. Firmware
                     ui.label(egui::RichText::new(self.i18n.t("firmware")).strong());
+                    if self.vm.winq.is_some() {
+                        ui.label("SeaBIOS");
+                    } else {
                     ui.vertical(|ui| {
                         let is_uefi = matches!(self.vm.firmware, Firmware::Uefi { .. });
 
@@ -281,6 +297,7 @@ impl<'a> VmDetailView<'a> {
                             }
                         }
                     });
+                    }
                     ui.end_row();
                 });
         });

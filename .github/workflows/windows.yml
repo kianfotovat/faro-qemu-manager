@@ -53,14 +53,11 @@ jobs:
         run: |
           $pin = Get-Content packaging/winq-backend.json -Raw | ConvertFrom-Json
           $base = "https://github.com/kianfotovat/faro-qemu-manager/releases/download/$($pin.release)"
-          Invoke-WebRequest "$base/$($pin.asset)" -OutFile $pin.asset
-          Invoke-WebRequest "$base/WINQ-EMU-Alpha10-notices.zip" -OutFile WINQ-EMU-Alpha10-notices.zip
+          Invoke-WebRequest "$base/$($pin.asset)" -OutFile winq-runtime.zip
       - name: Assemble and smoke-test the portable package
         shell: pwsh
         run: |
-          ./packaging/build-winq-portable.ps1 -Frontend frontend/faro-qem.exe `
-            -Backend WINQ-EMU-Alpha10-Portable.zip -Notices WINQ-EMU-Alpha10-notices.zip `
-            -Output dist
+          ./packaging/build-winq-portable.ps1 -Frontend frontend/faro-qem.exe -Backend winq-runtime.zip -Output dist
       - uses: actions/upload-artifact@v4
         with:
           name: FARO-WINQ-EMU-Windows-x64-portable
