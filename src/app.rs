@@ -2603,7 +2603,7 @@ impl Drop for FaroQemApp {
         // there is no interface left that could show a notice about a failed
         // write. The barriers are NOT optional here — this was the last place
         // that still overwrote a configuration it had promised to preserve.
-                if !self.vms_write_blocked {
+        if !self.vms_write_blocked {
             let _ = save_vms(&self.vms_path, &self.vms);
         }
         if !self.settings_write_blocked {

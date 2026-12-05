@@ -29,6 +29,17 @@ jobs:
           name: FARO-Windows-x64-frontend
           path: target/release/faro-qem.exe
           if-no-files-found: error
+
+  tests:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select the Windows Rust toolchain
+        run: rustup default stable-x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
       - name: Test arguments, persistence, wizard and QMP without a backend
         run: >-
           cargo test --release --no-fail-fast

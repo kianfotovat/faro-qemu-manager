@@ -382,6 +382,9 @@ fn test_the_findings_are_in_all_three_catalogues() {
 fn test_launching_a_vm_with_a_blocking_finding_does_not_start_qemu() {
     let dir = tempdir().unwrap();
     let mut app = common::app_with_vm_dir(&dir.path().join("FARO-VMs"));
+    let binary = if cfg!(windows) { "qemu-system-x86_64.exe" } else { "qemu-system-x86_64" };
+    std::fs::write(dir.path().join(binary), []).unwrap();
+    app.settings.qemu_dir = Some(dir.path().to_path_buf());
     let mut vm = VmConfig::new_default("broken", Arch::X86_64);
     vm.drives.push(DriveConfig {
         path: PathBuf::from(r"C:\nope\disk.qcow2"),
