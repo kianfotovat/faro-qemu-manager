@@ -955,12 +955,18 @@ pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec
 
     // 9. Extra arguments (parsed with shell escaping)
     if !vm.extra_args.trim().is_empty() {
-        match shell_words::split(&vm.extra_args) {
-            Ok(words) => args.extend(words),
-            Err(_) => {
-                args.extend(vm.extra_args.split_whitespace().map(String::from));
-            }
+        let words = shell_words::split(&vm.extra_args)
+            .unwrap_or_else(|_| vm.extra_args.split_whitespace().map(String::from).collect());
+        if winq.is_some() && words.iter().any(|arg| {
+            arg.starts_with('-')
+                && matches!(
+                    arg.trim_start_matches('-').split('=').next(),
+                    Some("qmp" | "qmp-pretty" | "mon" | "monitor" | "uuid" | "readconfig")
+                )
+        }) {
+            return Err("FARO manages this VM's monitor and UUID. Remove custom monitor, UUID, or configuration options.".into());
         }
+        args.extend(words);
     }
 
     Ok(args)

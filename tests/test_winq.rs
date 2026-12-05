@@ -48,6 +48,9 @@ fn accelerated_wizard_preserves_launcher_contract_and_boot_order() {
     assert!(!devices.iter().any(|arg| arg.starts_with("ide-cd")));
     let persisted: VmConfig = serde_json::from_str(&serde_json::to_string(&vm).unwrap()).unwrap();
     assert_eq!(persisted, vm);
+
+    vm.extra_args = "-qmp tcp:0.0.0.0:4444,server=on,wait=off".into();
+    assert!(build_qemu_args(&vm, None).unwrap_err().contains("monitor"));
 }
 
 #[test]

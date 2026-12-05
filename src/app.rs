@@ -640,8 +640,11 @@ impl FaroQemApp {
 
         self.ensure_nvram(&vm)?;
         if let Some(drive) = vm.drives.first() {
-            let img = self.disk_tool(Some(&vm))
-                .or_else(|| vm.winq.is_none().then(|| find_qemu_img(self.settings.qemu_dir.as_deref())).flatten())
+            let img = if vm.winq.is_some() {
+                self.disk_tool(Some(&vm))
+            } else {
+                find_qemu_img(self.settings.qemu_dir.as_deref().or(self.winq_bin.as_deref()))
+            }
                 .ok_or_else(|| "qemu-img was not found; cannot create a disk".to_string())?;
             create_disk_image(&img, &drive.path, drive.format, disk_gb)?;
         }
@@ -1858,19 +1861,20 @@ impl FaroQemApp {
             SidebarAction::SelectVm(id) => {
                 self.selected_vm_id = Some(id);
             }
-            SidebarAction::NewVm if self.winq_bin.is_some() && self.settings.qemu_dir.is_none() => {
-                self.wizard = WizardState::opened_winq(self.settings.vm_dir_or_default());
-            }
             SidebarAction::NewVm if self.settings.creation_mode == CreationMode::Wizard => {
-                self.wizard = WizardState::opened();
+                self.wizard = if self.winq_bin.is_some() && self.settings.qemu_dir.is_none() {
+                    WizardState::opened_winq(self.settings.vm_dir_or_default())
+                } else {
+                    WizardState::opened()
+                };
             }
             SidebarAction::NewVm => {
-                let mut new_vm = VmConfig::default();
-                new_vm.id = Uuid::new_v4();
-                new_vm.name = format!("VM {}", self.vms.len() + 1);
-                new_vm.arch = self.settings.default_arch;
-                new_vm.machine_type = new_vm.arch.default_machine().to_string();
-                new_vm.cpu_model = new_vm.arch.default_cpu().to_string();
+                let name = format!("VM {}", self.vms.len() + 1);
+                let new_vm = if self.winq_bin.is_some() && self.settings.qemu_dir.is_none() {
+                    VmConfig::new_winq(name)
+                } else {
+                    VmConfig::new_default(name, self.settings.default_arch)
+                };
                 let new_id = new_vm.id;
                 self.vms.push(new_vm);
                 self.selected_vm_id = Some(new_id);
@@ -1892,7 +1896,9 @@ impl FaroQemApp {
     pub fn handle_vm_detail_action(&mut self, action: VmDetailAction, ctx: Option<&egui::Context>) {
         match action {
             VmDetailAction::Launch(id) => {
-                let _ = self.launch_vm(id, ctx);
+                if let Err(error) = self.launch_vm(id, ctx) {
+                    self.push_notice(Notice::error(error));
+                }
             }
             VmDetailAction::Shutdown(id) => {
                 // The reason is already on the machine's console; nothing is

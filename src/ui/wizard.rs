@@ -402,10 +402,10 @@ impl<'a> WizardDialog<'a> {
                 }
                 ui.end_row();
                 ui.label(self.i18n.t("cores"));
-                ui.add(egui::DragValue::new(&mut vm.cpu_cores).range(1..=64));
+                ui.add(egui::DragValue::new(&mut vm.cpu_cores).range(1..=32));
                 ui.end_row();
                 ui.label(self.i18n.t("memory_mb"));
-                ui.add(egui::DragValue::new(&mut vm.memory_mb).range(512..=262_144).speed(128).suffix(" MiB"));
+                ui.add(egui::DragValue::new(&mut vm.memory_mb).range(512..=65_536).speed(128).suffix(" MiB"));
                 ui.end_row();
                 ui.label(self.i18n.t("winq_disk_capacity"));
                 ui.add(egui::DragValue::new(&mut self.state.disk_gb).range(1..=4096).suffix(" GiB"));
