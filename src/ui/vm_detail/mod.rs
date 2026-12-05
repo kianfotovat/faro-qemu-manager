@@ -51,6 +51,8 @@ pub enum VmDetailAction {
     /// offered beside a waiting that has gone on too long or where no
     /// graceful path exists at all.
     ForceStop(Uuid),
+    Monitor(Uuid, MonitorAction),
+    GrowDisk(Uuid, usize),
     Save(Uuid),
     /// Make a disk image for this machine. The work belongs to the
     /// application, not to the frame: qemu-img takes seconds to minutes on
@@ -70,6 +72,23 @@ pub enum VmDetailAction {
     CancelDownload(Uuid),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MonitorAction {
+    Pause,
+    Resume,
+    Reset,
+}
+
+impl MonitorAction {
+    pub fn command(self) -> &'static str {
+        match self {
+            Self::Pause => "stop",
+            Self::Resume => "cont",
+            Self::Reset => "system_reset",
+        }
+    }
+}
+
 impl VmDetailAction {
     /// Return the ID of the target virtual machine
     pub fn vm_id(&self) -> Uuid {
@@ -77,6 +96,8 @@ impl VmDetailAction {
             VmDetailAction::Launch(id)
             | VmDetailAction::Shutdown(id)
             | VmDetailAction::ForceStop(id)
+            | VmDetailAction::Monitor(id, _)
+            | VmDetailAction::GrowDisk(id, _)
             | VmDetailAction::Save(id)
             | VmDetailAction::Download(id)
             | VmDetailAction::CancelDownload(id) => *id,
@@ -355,6 +376,18 @@ impl<'a> VmDetailView<'a> {
             if button(ui, shutdown_label, COLOR_WARNING, true) {
                 action = Some(VmDetailAction::Shutdown(self.vm.id));
             }
+            ui.menu_button(self.i18n.t("vm_power_controls"), |ui| {
+                for (control, label) in [
+                    (MonitorAction::Pause, "vm_pause"),
+                    (MonitorAction::Resume, "vm_resume"),
+                    (MonitorAction::Reset, "vm_reset"),
+                ] {
+                    if ui.button(self.i18n.t(label)).clicked() {
+                        action = Some(VmDetailAction::Monitor(self.vm.id, control));
+                        ui.close_menu();
+                    }
+                }
+            });
         } else if self.is_running {
             ui.label(
                 egui::RichText::new(self.i18n.t("shutdown_unavailable"))
@@ -710,7 +743,12 @@ impl<'a> VmDetailView<'a> {
             .show(ui, |ui| match *self.active_tab {
                 DetailTab::System => self.show_system_tab(ui),
                 DetailTab::Storage => {
-                    ui.add_enabled_ui(!self.is_running, |ui| self.show_storage_tab(ui));
+                    if let Some(storage_action) = ui
+                        .add_enabled_ui(!self.is_running, |ui| self.show_storage_tab(ui))
+                        .inner
+                    {
+                        action = Some(storage_action);
+                    }
                 }
                 DetailTab::Display => self.show_display_tab(ui),
                 DetailTab::Network => self.show_network_tab(ui),

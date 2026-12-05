@@ -15,6 +15,8 @@ jobs:
   frontend:
     runs-on: windows-2025
     timeout-minutes: 30
+    env:
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
       - name: Select the Windows Rust toolchain
@@ -27,8 +29,13 @@ jobs:
           name: FARO-Windows-x64-frontend
           path: target/release/faro-qem.exe
           if-no-files-found: error
-      - name: Test the frontend
-        run: cargo test --release
+      - name: Test arguments, persistence, wizard and QMP without a backend
+        run: >-
+          cargo test --release --no-fail-fast
+          --test test_winq --test test_qemu_args --test test_qemu_capabilities
+          --test test_config --test test_config_resilience --test test_wizard
+          --test test_preflight --test test_qmp --test test_runstate
+          --test test_vm_detail --test test_i18n
 
   portable:
     if: ${{ !inputs.frontend_only }}

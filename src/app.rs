@@ -21,8 +21,8 @@ use crate::download::{
 use crate::i18n::I18n;
 use crate::preflight::{blocks, check_vm, Finding, HostFacts};
 use crate::qemu::{
-    build_qemu_args, bundled_winq, create_disk_image, find_qemu_binary, find_qemu_img,
-    find_uefi_firmware, nvram_path_for, prepare_nvram, probe_capabilities, spawn_qemu_with_profile,
+    build_qemu_args, bundled_winq, create_disk_image, disk_capacity, find_qemu_binary, find_qemu_img,
+    find_uefi_firmware, grow_disk, nvram_path_for, prepare_nvram, probe_capabilities, spawn_qemu_with_profile,
     QemuCapabilities, QemuEvent, UefiFirmware, VmProcess,
 };
 use crate::qmp::{connect_tcp, free_local_port, qmp_args, uuid_args, Greeting, QmpClient};
@@ -33,7 +33,7 @@ use crate::ui::notice::{Notice, NoticeBar};
 use crate::ui::settings::SettingsDialog;
 use crate::ui::sidebar::{SidebarAction, SidebarView, VmStatus};
 use crate::ui::theme::{apply_theme, configure_modern_fonts, icons, COLOR_PRIMARY, COLOR_RUNNING};
-use crate::ui::vm_detail::{CreateDiskState, DetailTab, VmDetailAction, VmDetailView};
+use crate::ui::vm_detail::{CreateDiskState, DetailTab, MonitorAction, VmDetailAction, VmDetailView};
 use crate::ui::wizard::{WizardAction, WizardDialog, WizardState, PENDING_ISO};
 
 /// How this application holds a running machine.
@@ -76,6 +76,13 @@ pub struct DiskJob {
     format: DriveFormat,
 }
 
+struct DiskGrowth {
+    vm_id: Uuid,
+    drive: DriveConfig,
+    current_bytes: u64,
+    new_size_gib: u32,
+}
+
 /// FARO QEMU MANAGER central application state
 pub struct FaroQemApp {
     pub settings: AppSettings,
@@ -113,6 +120,7 @@ pub struct FaroQemApp {
     winq_bin: Option<PathBuf>,
     /// The disk image being made right now, if any.
     pub disk_job: Option<DiskJob>,
+    disk_growth: Option<DiskGrowth>,
     /// When the reattached machines were last asked whether they are still
     /// there. They have no channel to report their end through.
     last_liveness_check: Instant,
@@ -424,6 +432,7 @@ impl FaroQemApp {
             qemu_binary,
             winq_bin,
             disk_job: None,
+            disk_growth: None,
             last_liveness_check: Instant::now(),
             vms_loaded,
             qemu_dir_edited: false,
@@ -470,6 +479,68 @@ impl FaroQemApp {
             self.winq_bin.as_ref().map(|bin| bin.join("qemu-img.exe"))
         } else {
             self.qemu_img.clone()
+        }
+    }
+
+    fn disk_in_use(&self, path: &Path) -> bool {
+        let canonical = path.canonicalize().ok();
+        self.vms.iter().filter(|vm| {
+            self.is_attached(vm.id) || self.status_map.get(&vm.id).is_some_and(VmStatus::is_running)
+        }).any(|vm| vm.drives.iter().any(|drive| {
+            drive.path == path || canonical.as_ref().is_some_and(|p| drive.path.canonicalize().as_ref().ok() == Some(p))
+        }))
+    }
+
+    fn begin_disk_growth(&mut self, id: Uuid, index: usize) -> Result<(), String> {
+        let vm = self.vms.iter().find(|vm| vm.id == id).ok_or("VM not found")?;
+        let drive = vm.drives.get(index).ok_or("Disk not found")?;
+        if self.disk_in_use(&drive.path) || self.disk_job.is_some() {
+            return Err("Stop any VM using this image and finish disk operations before growing it".into());
+        }
+        let img = self.disk_tool(Some(vm)).ok_or("qemu-img was not found")?;
+        let current_bytes = disk_capacity(&img, drive)?;
+        let new_size_gib = u32::try_from((current_bytes >> 30) + 1).map_err(|e| e.to_string())?;
+        self.disk_growth = Some(DiskGrowth { vm_id: id, drive: drive.clone(), current_bytes, new_size_gib });
+        Ok(())
+    }
+
+    fn show_disk_growth(&mut self, ctx: &egui::Context) {
+        let Some(growth) = &mut self.disk_growth else { return };
+        let mut open = true;
+        let mut expand = false;
+        let mut cancel = false;
+        egui::Window::new(self.i18n.t("grow_disk"))
+            .open(&mut open)
+            .collapsible(false)
+            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+            .show(ctx, |ui| {
+                ui.label(growth.drive.path.display().to_string());
+                ui.label(self.i18n.tf("disk_current_size", &[("size", &format!("{:.2}", growth.current_bytes as f64 / (1u64 << 30) as f64))]));
+                ui.horizontal(|ui| {
+                    ui.label(self.i18n.t("disk_new_size"));
+                    ui.add(egui::DragValue::new(&mut growth.new_size_gib).range(1..=u32::MAX).suffix(" GiB"));
+                });
+                ui.label(self.i18n.t("disk_grow_guest"));
+                expand = ui.add_enabled(u64::from(growth.new_size_gib) << 30 > growth.current_bytes,
+                    egui::Button::new(self.i18n.t("grow_disk"))).clicked();
+                cancel = ui.button(self.i18n.t("cancel")).clicked();
+            });
+        if expand {
+            let growth = self.disk_growth.take().expect("resize dialog is open");
+            let result = if self.disk_in_use(&growth.drive.path) || self.disk_job.is_some() {
+                Err("The disk is in use".into())
+            } else {
+                self.vms.iter().find(|vm| vm.id == growth.vm_id && vm.drives.contains(&growth.drive))
+                    .and_then(|vm| self.disk_tool(Some(vm)))
+                    .ok_or_else(|| "The disk was detached or qemu-img is unavailable".into())
+                    .and_then(|img| grow_disk(&img, &growth.drive, growth.new_size_gib))
+            };
+            match result {
+                Ok(()) => self.log(growth.vm_id, format!("[DISK] Expanded to {} GiB", growth.new_size_gib)),
+                Err(err) => self.push_notice(Notice::error(err)),
+            }
+        } else if !open || cancel {
+            self.disk_growth = None;
         }
     }
 
@@ -601,7 +672,8 @@ impl FaroQemApp {
         let Some(pos) = self.vms.iter().position(|v| v.id == id) else {
             return;
         };
-        if self.is_attached(id) || self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id)) {
+        if self.is_attached(id) || self.vms[pos].drives.iter().any(|drive| self.disk_in_use(&drive.path))
+            || self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id)) {
             self.push_notice(Notice::warning("Stop the VM and finish disk operations before duplicating it."));
             return;
         }
@@ -659,9 +731,19 @@ impl FaroQemApp {
                     .file_name()
                     .map(|n| n.to_os_string())
                     .unwrap_or_else(|| std::ffi::OsString::from("disk.qcow2"));
-                let target = dir.join(file_name);
-                match std::fs::copy(&source, &target) {
-                    Ok(_) => cloned.drives[index].path = target,
+                let target = dir.join(format!("{}-{}", index + 1, file_name.to_string_lossy()));
+                let copy = (|| -> std::io::Result<()> {
+                    let mut input = std::fs::File::open(&source)?;
+                    let mut output = std::fs::OpenOptions::new().write(true).create_new(true).open(&target)?;
+                    if let Err(error) = std::io::copy(&mut input, &mut output) {
+                        drop(output);
+                        let _ = std::fs::remove_file(&target);
+                        return Err(error);
+                    }
+                    Ok(())
+                })();
+                match copy {
+                    Ok(()) => cloned.drives[index].path = target,
                     Err(e) => shared.push((source, "duplicate_image_copy_failed", e.to_string())),
                 }
             }
@@ -747,8 +829,14 @@ impl FaroQemApp {
     /// disk the user pointed at their own documents must not drag that
     /// directory away with it.
     pub fn delete_vm(&mut self, id: Uuid, with_folder: bool) {
-        if self.is_attached(id) || self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id)) {
+        if self.is_attached(id) || self.status_map.get(&id).is_some_and(VmStatus::is_running)
+            || self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id)) {
             self.push_notice(Notice::warning("Stop the VM and finish disk operations before removing it."));
+            return;
+        }
+        let Some(pos) = self.vms.iter().position(|vm| vm.id == id) else { return };
+        if self.vms_write_blocked {
+            self.push_notice(write_blocked_notice(&self.i18n, &self.vms_path));
             return;
         }
         let folder = with_folder
@@ -771,9 +859,13 @@ impl FaroQemApp {
         self.console_logs.remove(&id);
         self.cli_previews.remove(&id);
 
-        if let Some(pos) = self.vms.iter().position(|v| v.id == id) {
-            self.vms.remove(pos);
-            self.save_vms_now();
+        {
+            let removed = self.vms.remove(pos);
+            if let Err(error) = save_vms(&self.vms_path, &self.vms) {
+                self.vms.insert(pos, removed);
+                self.push_notice(save_failure_notice(&self.i18n, &self.vms_path, &error));
+                return;
+            }
             if self.selected_vm_id == Some(id) {
                 if self.vms.is_empty() {
                     self.selected_vm_id = None;
@@ -1143,8 +1235,12 @@ impl FaroQemApp {
             }
         }
 
-        if vm.winq.is_some() && self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id)) {
-            return Err("Wait for the disk operation to finish before starting the VM".into());
+        if self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id))
+            || vm.drives.iter().any(|drive| self.disk_in_use(&drive.path))
+        {
+            let error = "Finish disk operations and stop any VM using these disks before launch".to_string();
+            self.push_notice(Notice::error(&error));
+            return Err(error);
         }
         let qemu_bin = if vm.winq.is_some() {
             self.winq_bin.as_ref().map(|bin| bin.join("qemu-system-x86_64w.exe"))
@@ -1424,17 +1520,23 @@ impl FaroQemApp {
             return Err(self.i18n.t("shutdown_unavailable").to_string());
         };
         let (mut client, greeting) = connect_qmp(port).map_err(|e| {
-            self.mark_ended(id);
+            if !matches!(self.running_processes.get(&id), Some(Attached::Owned { .. })) {
+                self.mark_ended(id);
+            }
             format!("127.0.0.1:{}: {}", port, e)
         })?;
 
         let reported = client.machine_uuid().inspect_err(|_| {
-            self.mark_ended(id);
+            if !matches!(self.running_processes.get(&id), Some(Attached::Owned { .. })) {
+                self.mark_ended(id);
+            }
         })?;
         if !reported.eq_ignore_ascii_case(&id.to_string()) {
             // Someone else's machine is on that port now. Letting a command
             // through here would shut down a guest the user never named.
-            self.mark_ended(id);
+            if !matches!(self.running_processes.get(&id), Some(Attached::Owned { .. })) {
+                self.mark_ended(id);
+            }
             return Err(format!(
                 "127.0.0.1:{} answers for {}, not for {}",
                 port, reported, id
@@ -1529,6 +1631,11 @@ impl FaroQemApp {
     /// which is the machine whose panel the dialog belongs to.
     pub fn start_disk_creation(&mut self, target: PathBuf, format: DriveFormat, size_gb: u32) {
         let vm = self.vms.iter().find(|vm| Some(vm.id) == self.selected_vm_id);
+        if vm.is_some_and(|vm| self.status_map.get(&vm.id).is_some_and(VmStatus::is_running)) {
+            self.create_disk_modal.busy = false;
+            self.create_disk_modal.status_msg = Some(Err("Stop the VM before attaching a new disk".into()));
+            return;
+        }
         let Some(img) = self.disk_tool(vm) else {
             self.create_disk_modal.status_msg =
                 Some(Err(self.i18n.t("qemu_img_missing").to_string()));
@@ -1793,7 +1900,24 @@ impl FaroQemApp {
                 let _ = self.shutdown_vm(id);
             }
             VmDetailAction::ForceStop(id) => {
-                let _ = self.force_stop_vm(id);
+                if self.confirm_power_action("force_stop", "vm_force_confirm") {
+                    let _ = self.force_stop_vm(id);
+                }
+            }
+            VmDetailAction::Monitor(id, control) => {
+                if control != MonitorAction::Reset || self.confirm_power_action("vm_reset", "vm_reset_confirm") {
+                    let command = control.command();
+                    let result = self.proven_monitor(id).and_then(|(mut qmp, _)| qmp.execute(command));
+                    match result {
+                        Ok(_) => self.log(id, format!("[QMP] {command} accepted")),
+                        Err(error) => self.push_notice(Notice::error(format!("[QMP] {error}"))),
+                    }
+                }
+            }
+            VmDetailAction::GrowDisk(id, index) => {
+                if let Err(error) = self.begin_disk_growth(id, index) {
+                    self.push_notice(Notice::error(error));
+                }
             }
             VmDetailAction::Save(_id) => {
                 self.save_vms_now();
@@ -1841,6 +1965,15 @@ impl FaroQemApp {
                 self.save_vms_now();
             }
         }
+    }
+
+    fn confirm_power_action(&self, title: &str, description: &str) -> bool {
+        rfd::MessageDialog::new()
+            .set_title(self.i18n.t(title))
+            .set_description(self.i18n.t(description))
+            .set_level(rfd::MessageLevel::Warning)
+            .set_buttons(rfd::MessageButtons::YesNo)
+            .show() == rfd::MessageDialogResult::Yes
     }
 
     /// Render empty-state greeting card when no VM is selected
@@ -2292,6 +2425,8 @@ impl FaroQemApp {
             }
         }
 
+        self.show_disk_growth(ctx);
+
         // 6. About Dialog
         if self.about_open {
             let mut is_open = self.about_open;
@@ -2468,7 +2603,7 @@ impl Drop for FaroQemApp {
         // there is no interface left that could show a notice about a failed
         // write. The barriers are NOT optional here — this was the last place
         // that still overwrote a configuration it had promised to preserve.
-        if !self.vms_write_blocked {
+                if !self.vms_write_blocked {
             let _ = save_vms(&self.vms_path, &self.vms);
         }
         if !self.settings_write_blocked {

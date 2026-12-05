@@ -16,7 +16,8 @@ use super::VmDetailView;
 
 impl<'a> VmDetailView<'a> {
     /// Tab 2: Storage & Media
-    pub(super) fn show_storage_tab(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn show_storage_tab(&mut self, ui: &mut egui::Ui) -> Option<VmDetailAction> {
+        let mut action = None;
         if let Some(winq) = &mut self.vm.winq {
             ui.horizontal(|ui| {
                 ui.label(self.i18n.t("winq_boot_priority"));
@@ -187,6 +188,12 @@ impl<'a> VmDetailView<'a> {
                             if let Some(ref mut bidx) = drive.boot_index {
                                 ui.add(egui::DragValue::new(bidx).range(0..=10));
                             }
+                            if drive.format == DriveFormat::Qcow2
+                                && self.qemu_img_binary.is_some()
+                                && ui.button(self.i18n.t("grow_disk")).clicked()
+                            {
+                                action = Some(VmDetailAction::GrowDisk(self.vm.id, idx));
+                            }
                         });
                     });
                     ui.add_space(4.0);
@@ -296,6 +303,7 @@ impl<'a> VmDetailView<'a> {
                 }
             }
         });
+        action
     }
 
     /// Modal Dialog: Create New Disk Image
