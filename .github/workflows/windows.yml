@@ -46,7 +46,7 @@ jobs:
           --test test_winq --test test_qemu_args --test test_qemu_capabilities
           --test test_config --test test_config_resilience --test test_wizard
           --test test_preflight --test test_qmp --test test_runstate
-          --test test_vm_detail --test test_i18n
+          --test test_vm_detail --test test_i18n --test test_version
 
   portable:
     if: ${{ !inputs.frontend_only }}
@@ -55,6 +55,9 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
       - uses: actions/download-artifact@v4
         with:
           name: FARO-Windows-x64-frontend

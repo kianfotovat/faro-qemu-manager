@@ -1,7 +1,9 @@
 use std::path::Path;
 
 use faro_qem::config::{DriveConfig, DriveFormat, DriveInterface, SharedFolder, VmConfig, WinqBoot};
-use faro_qem::qemu::{build_qemu_args, bundled_winq, create_disk_image, winq_command};
+use faro_qem::i18n::I18n;
+use faro_qem::preflight::validate_winq_media;
+use faro_qem::qemu::{build_qemu_args, bundled_winq, create_disk_image, winq_command, UefiFirmware};
 use faro_qem::ui::wizard::WizardState;
 
 fn values<'a>(args: &'a [String], flag: &str) -> Vec<&'a str> {
@@ -91,4 +93,49 @@ fn runtime_detection_requires_the_bundled_layout_and_disk_creation_never_replace
     std::fs::write(&disk, b"existing VM disk").unwrap();
     assert!(create_disk_image(&runtime.join("qemu-img.exe"), &disk, DriveFormat::Qcow2, 1).is_err());
     assert_eq!(std::fs::read(&disk).unwrap(), b"existing VM disk");
+}
+
+#[test]
+fn rejects_empty_installer_and_accepts_efi_only_media_with_uefi() {
+    let temp = tempfile::tempdir().unwrap();
+    let iso = temp.path().join("Linux UEFI.iso");
+    std::fs::write(&iso, []).unwrap();
+    let mut wizard = WizardState::opened_winq(temp.path().into());
+    wizard.name = "Linux".into();
+    wizard.iso = iso.to_string_lossy().into_owned();
+    let bios = wizard.take_draft().unwrap();
+    let i18n = I18n::default();
+    assert!(validate_winq_media(&bios, &i18n).unwrap_err().contains("ISO is empty"));
+
+    let mut image = vec![0; 18 * 2048];
+    let descriptor = &mut image[16 * 2048..17 * 2048];
+    descriptor[1..6].copy_from_slice(b"CD001");
+    descriptor[7..30].copy_from_slice(b"EL TORITO SPECIFICATION");
+    descriptor[71..75].copy_from_slice(&17u32.to_le_bytes());
+    let catalog = &mut image[17 * 2048..];
+    catalog[..2].copy_from_slice(&[1, 0xef]);
+    catalog[30..33].copy_from_slice(&[0x55, 0xaa, 0x88]);
+    std::fs::write(&iso, &image).unwrap();
+    assert!(validate_winq_media(&bios, &i18n).unwrap_err().contains("requires UEFI"));
+
+    wizard.set_uefi(true);
+    let uefi = wizard.take_draft().unwrap();
+    assert!(validate_winq_media(&uefi, &i18n).is_ok());
+    assert!(build_qemu_args(&uefi, None).is_err());
+    let firmware = UefiFirmware {
+        code: temp.path().join("edk2-x86_64-code.fd"),
+        vars_template: temp.path().join("edk2-i386-vars.fd"),
+    };
+    let args = build_qemu_args(&uefi, Some(&firmware)).unwrap();
+    assert_eq!(values(&args, "-machine"), ["q35,accel=whpx"]);
+    assert_eq!(values(&args, "-display"), ["sdl,gl=on"]);
+    let drives = values(&args, "-drive");
+    assert!(drives.iter().any(|arg| arg.starts_with("if=pflash,format=raw,unit=0,readonly=on,file=")));
+    assert!(drives.iter().any(|arg| arg.starts_with("if=pflash,format=raw,unit=1,file=") && arg.ends_with("-nvram.fd")));
+
+    // A hybrid catalog with a BIOS entry still boots with the default firmware.
+    image[17 * 2048 + 64..17 * 2048 + 68].copy_from_slice(&[0x91, 0x00, 1, 0]);
+    image[17 * 2048 + 96] = 0x88;
+    std::fs::write(&iso, image).unwrap();
+    assert!(validate_winq_media(&bios, &i18n).is_ok());
 }

@@ -206,98 +206,110 @@ impl<'a> VmDetailView<'a> {
 
                     // 7. Firmware
                     ui.label(egui::RichText::new(self.i18n.t("firmware")).strong());
-                    if self.vm.winq.is_some() {
-                        ui.label("SeaBIOS");
-                    } else {
-                        ui.vertical(|ui| {
-                            let is_uefi = matches!(self.vm.firmware, Firmware::Uefi { .. });
+                    let winq = self.vm.winq.is_some();
+                    ui.vertical(|ui| {
+                        let is_uefi = matches!(self.vm.firmware, Firmware::Uefi { .. });
 
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .selectable_label(!is_uefi, self.i18n.t("firmware_bios"))
-                                    .clicked()
-                                    && is_uefi
-                                {
-                                    self.vm.firmware = Firmware::Bios { rom: None };
-                                }
-                                if ui
-                                    .selectable_label(is_uefi, self.i18n.t("firmware_uefi"))
-                                    .clicked()
-                                    && !is_uefi
-                                {
-                                    self.vm.firmware = Firmware::Uefi {
-                                        nvram: nvram_path_for(self.vm),
-                                    };
-                                }
-                            });
-
-                            match &mut self.vm.firmware {
-                                Firmware::Bios { rom } => {
-                                    ui.horizontal(|ui| {
-                                        let mut path_str = rom
-                                            .as_ref()
-                                            .map(|p| p.to_string_lossy().to_string())
-                                            .unwrap_or_default();
-                                        let resp = ui.add(
-                                            egui::TextEdit::singleline(&mut path_str)
-                                                .hint_text(self.i18n.t("firmware_rom"))
-                                                .desired_width(220.0),
-                                        );
-                                        if resp.changed() {
-                                            let trimmed = path_str.trim();
-                                            *rom = if trimmed.is_empty() {
-                                                None
-                                            } else {
-                                                Some(PathBuf::from(trimmed))
-                                            };
-                                        }
-                                        if ui
-                                            .button(format!(
-                                                "{} {}",
-                                                icons::FOLDER,
-                                                self.i18n.t("browse")
-                                            ))
-                                            .clicked()
-                                        {
-                                            if let Some(file) = rfd::FileDialog::new()
-                                                .add_filter(
-                                                    self.i18n.t("filter_firmware"),
-                                                    &["fd", "bin", "rom"],
-                                                )
-                                                .pick_file()
-                                            {
-                                                *rom = Some(file);
-                                            }
-                                        }
-                                    });
-                                }
-                                Firmware::Uefi { nvram } => {
-                                    ui.label(
-                                        egui::RichText::new(self.i18n.t("firmware_uefi_hint"))
-                                            .size(11.0)
-                                            .color(ui.visuals().weak_text_color()),
-                                    );
-                                    ui.label(
-                                        egui::RichText::new(format!(
-                                            "{}: {}",
-                                            self.i18n.t("firmware_nvram"),
-                                            nvram.display()
-                                        ))
-                                        .size(11.0)
-                                        .monospace()
-                                        .color(ui.visuals().weak_text_color()),
-                                    );
-                                    if !self.uefi_available {
-                                        ui.label(
-                                            egui::RichText::new(self.i18n.t("firmware_missing"))
-                                                .size(11.0)
-                                                .color(COLOR_ERROR),
-                                        );
-                                    }
-                                }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .add_enabled(
+                                    !self.is_running,
+                                    egui::SelectableLabel::new(!is_uefi, self.i18n.t("firmware_bios")),
+                                )
+                                .clicked()
+                                && is_uefi
+                            {
+                                self.vm.firmware = Firmware::Bios { rom: None };
+                            }
+                            if ui
+                                .add_enabled(
+                                    !self.is_running && (!winq || self.uefi_available),
+                                    egui::SelectableLabel::new(is_uefi, self.i18n.t("firmware_uefi")),
+                                )
+                                .clicked()
+                                && !is_uefi
+                            {
+                                self.vm.firmware = Firmware::Uefi {
+                                    nvram: nvram_path_for(self.vm),
+                                };
                             }
                         });
-                    }
+
+                        match &mut self.vm.firmware {
+                            Firmware::Bios { rom } if !winq => {
+                                ui.horizontal(|ui| {
+                                    let mut path_str = rom
+                                        .as_ref()
+                                        .map(|p| p.to_string_lossy().to_string())
+                                        .unwrap_or_default();
+                                    let resp = ui.add(
+                                        egui::TextEdit::singleline(&mut path_str)
+                                            .hint_text(self.i18n.t("firmware_rom"))
+                                            .desired_width(220.0),
+                                    );
+                                    if resp.changed() {
+                                        let trimmed = path_str.trim();
+                                        *rom = if trimmed.is_empty() {
+                                            None
+                                        } else {
+                                            Some(PathBuf::from(trimmed))
+                                        };
+                                    }
+                                    if ui
+                                        .button(format!(
+                                            "{} {}",
+                                            icons::FOLDER,
+                                            self.i18n.t("browse")
+                                        ))
+                                        .clicked()
+                                    {
+                                        if let Some(file) = rfd::FileDialog::new()
+                                            .add_filter(
+                                                self.i18n.t("filter_firmware"),
+                                                &["fd", "bin", "rom"],
+                                            )
+                                            .pick_file()
+                                        {
+                                            *rom = Some(file);
+                                        }
+                                    }
+                                });
+                            }
+                            Firmware::Bios { .. } => {}
+                            Firmware::Uefi { nvram } => {
+                                ui.label(
+                                    egui::RichText::new(self.i18n.t(if winq {
+                                        "winq_uefi_hint"
+                                    } else {
+                                        "firmware_uefi_hint"
+                                    }))
+                                        .size(11.0)
+                                        .color(ui.visuals().weak_text_color()),
+                                );
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "{}: {}",
+                                        self.i18n.t("firmware_nvram"),
+                                        nvram.display()
+                                    ))
+                                    .size(11.0)
+                                    .monospace()
+                                    .color(ui.visuals().weak_text_color()),
+                                );
+                                if !self.uefi_available {
+                                    ui.label(
+                                        egui::RichText::new(self.i18n.t(if winq {
+                                            "winq_uefi_missing"
+                                        } else {
+                                            "firmware_missing"
+                                        }))
+                                            .size(11.0)
+                                            .color(COLOR_ERROR),
+                                    );
+                                }
+                            }
+                        }
+                    });
                     ui.end_row();
                 });
         });

@@ -50,12 +50,19 @@ try {
     $id = [guid]::NewGuid().ToString()
     $iso = Join-Path $scratch 'installer.iso'
     [IO.File]::WriteAllBytes($iso, [byte[]]::new(2048))
+    $code = Join-Path $Bin 'share/edk2-x86_64-code.fd'
+    $varsTemplate = Join-Path $Bin 'share/edk2-i386-vars.fd'
+    $vars = Join-Path $scratch 'nvram.fd'
+    Copy-Item -LiteralPath $varsTemplate -Destination $vars
     $start = [Diagnostics.ProcessStartInfo]::new((Join-Path $Bin 'qemu-system-x86_64w.exe'))
     $start.WorkingDirectory = $Bin
     $start.UseShellExecute = $false
     $start.RedirectStandardError = $true
     foreach ($arg in @('-L', 'share', '-machine', 'q35,accel=tcg', '-S',
-        '-display', 'none', '-vga', 'none', '-m', '128M',
+        '-display', 'none', '-vga', 'none', '-m', '256M',
+        '-device', 'virtio-vga',
+        '-drive', "if=pflash,format=raw,unit=0,readonly=on,file=$($code.Replace(',', ',,'))",
+        '-drive', "if=pflash,format=raw,unit=1,file=$($vars.Replace(',', ',,'))",
         '-drive', "file=$($disk.Replace(',', ',,')),if=none,format=qcow2,id=disk",
         '-device', 'virtio-blk-pci,drive=disk,bootindex=1',
         '-drive', "file=$($iso.Replace(',', ',,')),if=none,media=cdrom,id=iso",
@@ -87,8 +94,14 @@ try {
         if (($in.ReadLine() | ConvertFrom-Json).error) { throw 'QMP negotiation failed' }
         $out.WriteLine('{"execute":"query-uuid"}')
         if (($in.ReadLine() | ConvertFrom-Json).return.UUID -ne $id) { throw 'QMP identity mismatch' }
+        $out.WriteLine('{"execute":"cont"}')
+        Start-Sleep -Seconds 5
         $out.WriteLine('{"execute":"quit"}')
         if (!$process.WaitForExit(10000) -or $process.ExitCode -ne 0) { throw 'QMP quit failed' }
+        if ((Get-FileHash -LiteralPath $vars).Hash -eq (Get-FileHash -LiteralPath $varsTemplate).Hash) {
+            throw 'EDK2 did not persist its boot variables'
+        }
+        Write-Host 'EDK2 booted under TCG and saved variables to the per-VM store'
         Write-Host 'Verified loopback QMP, VM UUID, indexed storage, clipboard channel and 9p device creation'
     }
     finally {

@@ -599,6 +599,14 @@ pub struct UefiFirmware {
     pub vars_template: PathBuf,
 }
 
+impl UefiFirmware {
+    pub fn from_directory(directory: &Path) -> Option<Self> {
+        let code = directory.join("edk2-x86_64-code.fd");
+        let vars_template = directory.join("edk2-i386-vars.fd");
+        (code.is_file() && vars_template.is_file()).then_some(Self { code, vars_template })
+    }
+}
+
 /// Locate the UEFI firmware shipped with QEMU.
 ///
 /// Deliberately the plain code image, not `edk2-x86_64-secure-code.fd`: with
@@ -607,9 +615,6 @@ pub struct UefiFirmware {
 /// `edk2-x86_64-vars.fd`; the i386 variable store is the one to use for x86_64
 /// as well.
 pub fn find_uefi_firmware(custom_dir: Option<&Path>) -> Option<UefiFirmware> {
-    const CODE: &str = "edk2-x86_64-code.fd";
-    const VARS: &str = "edk2-i386-vars.fd";
-
     let mut roots: Vec<PathBuf> = Vec::new();
     if let Some(dir) = custom_dir {
         let base = if dir.is_file() {
@@ -635,17 +640,7 @@ pub fn find_uefi_firmware(custom_dir: Option<&Path>) -> Option<UefiFirmware> {
         roots.push(PathBuf::from("/usr/share/OVMF"));
     }
 
-    for root in roots {
-        let code = root.join(CODE);
-        let vars = root.join(VARS);
-        if code.is_file() && vars.is_file() {
-            return Some(UefiFirmware {
-                code,
-                vars_template: vars,
-            });
-        }
-    }
-    None
+    roots.iter().find_map(|root| UefiFirmware::from_directory(root))
 }
 
 /// Give this VM its own copy of the UEFI variable store.
@@ -814,8 +809,8 @@ fn extend_winq_display(args: &mut Vec<String>, winq: &WinqConfig) -> Result<(), 
 /// the quiet fallback destroys exactly the installation it was meant to save.
 pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec<String>, String> {
     let winq = vm.winq.as_ref();
-    if winq.is_some() && (vm.arch != Arch::X86_64 || !matches!(vm.firmware, Firmware::Bios { .. })) {
-        return Err("The WINQ-EMU profile requires x86-64 and BIOS firmware".into());
+    if winq.is_some() && vm.arch != Arch::X86_64 {
+        return Err("The WINQ-EMU profile requires an x86-64 VM".into());
     }
     if matches!(vm.firmware, Firmware::Uefi { .. }) && uefi.is_none() {
         return Err(format!(
@@ -886,8 +881,11 @@ pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec
         for iso in cdroms.iter_mut().filter(|iso| !iso.as_os_str().is_empty()) {
             *iso = std::path::absolute(&*iso).map_err(|e| e.to_string())?;
         }
-        if let Firmware::Bios { rom: Some(rom) } = &mut firmware {
-            *rom = std::path::absolute(&*rom).map_err(|e| e.to_string())?;
+        match &mut firmware {
+            Firmware::Bios { rom: Some(path) } | Firmware::Uefi { nvram: path } => {
+                *path = std::path::absolute(&*path).map_err(|e| e.to_string())?;
+            }
+            Firmware::Bios { rom: None } => {}
         }
     }
     let (drive_args, mut ide) = build_drive_args(&drives, machine_type);

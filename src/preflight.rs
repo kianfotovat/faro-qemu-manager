@@ -2,6 +2,7 @@
 // What can be checked before a start, so the interface can say it instead of
 // leaving the user to read the console afterwards.
 
+use std::io::{Read, Seek, SeekFrom};
 use std::path::Path;
 
 use crate::config::{Accelerator, DriveInterface, Firmware, VmConfig};
@@ -272,6 +273,72 @@ pub fn check_vm(
 /// left blank.
 fn path_is_present(path: &Path) -> bool {
     path.as_os_str().is_empty() || path.exists()
+}
+
+/// Check the optical media before creating or starting an accelerated VM.
+pub fn validate_winq_media(vm: &VmConfig, i18n: &I18n) -> Result<(), String> {
+    for path in vm.cdroms.iter().filter(|path| !path.as_os_str().is_empty()) {
+        let name = path.display().to_string();
+        let mut file = std::fs::File::open(path).map_err(|error| {
+            format!("{}: {error}", i18n.tf("pf_missing_iso", &[("path", &name)]))
+        })?;
+        if file.metadata().map_err(|error| error.to_string())?.len() == 0 {
+            return Err(i18n.tf("winq_iso_empty", &[("path", &name)]));
+        }
+        if matches!(vm.firmware, Firmware::Bios { .. })
+            && efi_only_optical_media(&mut file) == Some(true)
+        {
+            return Err(i18n.tf("winq_iso_needs_uefi", &[("path", &name)]));
+        }
+    }
+    Ok(())
+}
+
+// ISO9660 records start at sector 16, and the El Torito boot record points to
+// a catalog of boot images and their target platforms. An unfamiliar or
+// incomplete catalog leaves the choice to the user.
+fn efi_only_optical_media(file: &mut std::fs::File) -> Option<bool> {
+    const SECTOR: u64 = 2048;
+    let mut catalog = [0; SECTOR as usize];
+    file.seek(SeekFrom::Start(16 * SECTOR)).ok()?;
+    for _ in 0..32 {
+        file.read_exact(&mut catalog).ok()?;
+        match catalog[0] {
+            0 if &catalog[1..6] == b"CD001" && &catalog[7..30] == b"EL TORITO SPECIFICATION" => {
+                let sector = u32::from_le_bytes(catalog[71..75].try_into().ok()?);
+                file.seek(SeekFrom::Start(u64::from(sector) * SECTOR)).ok()?;
+                file.read_exact(&mut catalog).ok()?;
+                if catalog[0] != 1 || catalog[30..32] != [0x55, 0xaa] {
+                    return None;
+                }
+                let mut bios = catalog[1] == 0 && catalog[32] == 0x88;
+                let mut efi = catalog[1] == 0xef && catalog[32] == 0x88;
+                let mut entries = catalog[64..].chunks_exact(32);
+                loop {
+                    let header = entries.next()?;
+                    match header[0] {
+                        0 => return Some(efi && !bios),
+                        0x90 | 0x91 => {
+                            let count = u16::from_le_bytes([header[2], header[3]]);
+                            for _ in 0..count {
+                                if entries.next()?[0] == 0x88 {
+                                    bios |= header[1] == 0;
+                                    efi |= header[1] == 0xef;
+                                }
+                            }
+                            if header[0] == 0x91 {
+                                return Some(efi && !bios);
+                            }
+                        }
+                        _ => return None,
+                    }
+                }
+            }
+            255 => return None,
+            _ => {}
+        }
+    }
+    None
 }
 
 /// What this build would actually run instead of the stored accelerator.

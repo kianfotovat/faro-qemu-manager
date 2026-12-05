@@ -19,7 +19,7 @@ use crate::download::{
     human_bytes, source_for, start_resolving, DownloadEvent, DownloadHandle, UreqHttp,
 };
 use crate::i18n::I18n;
-use crate::preflight::{blocks, check_vm, Finding, HostFacts};
+use crate::preflight::{blocks, check_vm, validate_winq_media, Finding, HostFacts};
 use crate::qemu::{
     build_qemu_args, bundled_winq, create_disk_image, disk_capacity, find_qemu_binary, find_qemu_img,
     find_uefi_firmware, grow_disk, nvram_path_for, prepare_nvram, probe_capabilities, spawn_qemu_with_profile,
@@ -149,6 +149,7 @@ pub struct FaroQemApp {
     /// time as the capabilities. Searching for it is a handful of `is_file`
     /// calls, which is fine once and wrong once per frame.
     pub uefi_firmware: Option<UefiFirmware>,
+    winq_firmware: Option<UefiFirmware>,
     /// The template wizard, when the settings take that way.
     pub wizard: WizardState,
     /// Whether the user ticked "take the folder and files" in the delete box.
@@ -400,6 +401,8 @@ impl FaroQemApp {
             .map(probe_capabilities)
             .unwrap_or_default();
         let uefi_firmware = find_uefi_firmware(settings.qemu_dir.as_deref());
+        let winq_firmware = winq_bin.as_deref()
+            .and_then(|bin| UefiFirmware::from_directory(&bin.join("share")));
 
         let logo_texture = ctx.and_then(|c| {
             crate::ui::theme::load_app_logo()
@@ -444,6 +447,7 @@ impl FaroQemApp {
             settings_write_blocked,
             capabilities,
             uefi_firmware,
+            winq_firmware,
             wizard: WizardState::default(),
             delete_with_folder: false,
             delete_folder: None,
@@ -479,6 +483,14 @@ impl FaroQemApp {
             self.winq_bin.as_ref().map(|bin| bin.join("qemu-img.exe"))
         } else {
             self.qemu_img.clone()
+        }
+    }
+
+    fn firmware_for(&self, vm: &VmConfig) -> Option<&UefiFirmware> {
+        if vm.winq.is_some() {
+            self.winq_firmware.as_ref()
+        } else {
+            self.uefi_firmware.as_ref()
         }
     }
 
@@ -610,6 +622,7 @@ impl FaroQemApp {
             return Err("Choose an existing Linux installation ISO".into());
         }
         if vm.winq.is_some() {
+            validate_winq_media(&vm, &self.i18n)?;
             vm.storage_root = Some(root.clone());
         }
         let folder = claim_vm_folder(&root, &vm.name, vm.id)?;
@@ -1074,7 +1087,7 @@ impl FaroQemApp {
             vm,
             &self.host,
             vm.winq.is_none().then_some(&self.capabilities),
-            self.uefi_firmware.as_ref(),
+            self.firmware_for(vm),
             &self.i18n,
         )
     }
@@ -1092,7 +1105,10 @@ impl FaroQemApp {
         let Firmware::Uefi { nvram } = &vm.firmware else {
             return Ok(());
         };
-        let Some(firmware) = self.uefi_firmware.as_ref() else {
+        let Some(firmware) = self.firmware_for(vm) else {
+            if vm.winq.is_some() {
+                return Err(self.i18n.t("winq_uefi_missing").into());
+            }
             return Err(format!(
                 "No UEFI firmware found for {}. Starting this machine as BIOS would                  install a guest that can never boot again, so the launch is refused.                  Set the QEMU directory in the settings.",
                 vm.name
@@ -1265,7 +1281,12 @@ impl FaroQemApp {
             }
         };
 
-        if let Err(err_msg) = self.ensure_nvram(&vm) {
+        let preparation = if vm.winq.is_some() {
+            validate_winq_media(&vm, &self.i18n)
+        } else {
+            Ok(())
+        };
+        if let Err(err_msg) = preparation.and_then(|_| self.ensure_nvram(&vm)) {
             self.status_map.insert(id, VmStatus::Error(err_msg.clone()));
             let log_buf = self.console_logs.entry(id).or_default();
             log_buf.push_error(&err_msg);
@@ -1296,7 +1317,7 @@ impl FaroQemApp {
             }
         }
 
-        let mut args = match build_qemu_args(&vm, self.uefi_firmware.as_ref()) {
+        let mut args = match build_qemu_args(&vm, self.firmware_for(&vm)) {
             Ok(args) => args,
             Err(err_msg) => {
                 self.status_map.insert(id, VmStatus::Error(err_msg.clone()));
@@ -2317,6 +2338,7 @@ impl FaroQemApp {
                     let cli_cmd = self.cli_previews.get(&id).map(|s| s.as_str());
                     let qemu_img = self.disk_tool(Some(&self.vms[pos]));
                     let findings = self.findings_for(&self.vms[pos]);
+                    let firmware_available = self.firmware_for(&self.vms[pos]).is_some();
 
                     let console_buf = self.console_logs.entry(id).or_default();
                     let mut view = VmDetailView::new(
@@ -2333,7 +2355,7 @@ impl FaroQemApp {
                     .with_console(console_buf)
                     .with_logo(self.logo_texture.as_ref())
                     .with_capabilities(&self.capabilities)
-                    .with_firmware(self.uefi_firmware.is_some())
+                    .with_firmware(firmware_available)
                     .with_shutdown(self.qmp_ports.contains_key(&id), shutting_down_since)
                     .with_findings(&findings);
 
@@ -2389,9 +2411,14 @@ impl FaroQemApp {
 
         // 5b. The template wizard
         if self.wizard.open {
+            let firmware_available = if self.wizard.draft.as_ref().is_some_and(|vm| vm.winq.is_some()) {
+                self.winq_firmware.is_some()
+            } else {
+                self.uefi_firmware.is_some()
+            };
             let action = WizardDialog::new(&mut self.wizard, &self.i18n)
                 .with_capabilities(&self.capabilities)
-                .with_firmware(self.uefi_firmware.is_some())
+                .with_firmware(firmware_available)
                 .with_default_arch(self.settings.default_arch)
                 .show(ctx);
             match action {

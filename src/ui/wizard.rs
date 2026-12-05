@@ -411,6 +411,30 @@ impl<'a> WizardDialog<'a> {
                 ui.add(egui::DragValue::new(&mut self.state.disk_gb).range(1..=4096).suffix(" GiB"));
                 ui.end_row();
             });
+        ui.horizontal(|ui| {
+            ui.label(self.i18n.t("firmware"));
+            let uefi = self.state.is_uefi();
+            if ui
+                .selectable_label(!uefi, self.i18n.t("firmware_bios"))
+                .clicked()
+                && uefi
+            {
+                self.state.set_uefi(false);
+            }
+            if ui
+                .add_enabled(
+                    self.uefi_available,
+                    egui::SelectableLabel::new(uefi, self.i18n.t("firmware_uefi")),
+                )
+                .clicked()
+                && !uefi
+            {
+                self.state.set_uefi(true);
+            }
+        });
+        if self.state.is_uefi() {
+            ui.label(self.i18n.t("winq_uefi_hint"));
+        }
     }
 
     /// The tile gallery: six templates plus one empty tile.

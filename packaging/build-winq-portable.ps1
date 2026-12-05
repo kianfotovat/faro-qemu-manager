@@ -24,9 +24,12 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 Expand-Archive -LiteralPath $Backend -DestinationPath $stage
 $runtime = Join-Path $stage 'WINQ-EMU'
 $bin = Join-Path $runtime 'bin'
+python (Join-Path $PSScriptRoot 'stage-edk2.py') (Join-Path $bin 'share')
+if ($LASTEXITCODE -ne 0) { throw 'Failed to stage and verify EDK2 firmware' }
 foreach ($file in @('qemu-system-x86_64.exe', 'qemu-system-x86_64w.exe', 'qemu-img.exe',
     'SDL2.dll', 'SDL3.dll', 'libspice-server-1.dll', 'libvirglrenderer-1.dll', 'share/bios.bin',
-    'share/bios-256k.bin', 'share/vgabios-virtio.bin', 'share/keymaps/en-us')) {
+    'share/bios-256k.bin', 'share/vgabios-virtio.bin', 'share/keymaps/en-us',
+    'share/edk2-x86_64-code.fd', 'share/edk2-i386-vars.fd', 'share/edk2-licenses.txt')) {
     if (!(Test-Path -LiteralPath (Join-Path $bin $file) -PathType Leaf)) { throw "Missing backend file $file" }
 }
 foreach ($file in @('LICENSE.txt', 'BUILD-INFO.txt', 'WINQ-EMU-SOURCE.md', 'msys2-runtime.json')) {
@@ -38,6 +41,7 @@ Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $root 'LICENSE') -Destination (Join-Path $stage 'LICENSE.txt')
 Copy-Item -LiteralPath (Join-Path $root 'assets/fonts/LICENSE-IBM-Plex.txt') -Destination $stage
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'winq-backend.json') -Destination $runtime
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'WINQ-EMU-SOURCE.md') -Destination $runtime
 
 & (Join-Path $PSScriptRoot 'test-winq-runtime.ps1') -Bin $bin
 $zip = Join-Path $Output "$name.zip"

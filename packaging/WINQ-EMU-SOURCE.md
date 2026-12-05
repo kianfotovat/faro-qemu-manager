@@ -14,4 +14,6 @@ To reconstruct the patched QEMU tree, unpack the QEMU base, initialize a Git che
 
 The original WINQ-EMU license summary travels with the runtime in `LICENSE.txt`. Individual component notices are in `licenses/`. FARO is a separate executable distributed under GPL-3.0-only.
 
+FARO 0.9.3 also stages the non-Secure-Boot EDK2 code and variable store template from the same QEMU source commit. The firmware binaries at that commit were built from `edk2-stable202408`, as recorded in QEMU's `roms/edk2-version`. `share/edk2-licenses.txt` contains the accompanying notices. [EDK2 source](https://github.com/tianocore/edk2/tree/b158dad150bf02879668f72ce306445250838201) · [QEMU firmware build scripts](https://github.com/cmspam/winq-emu-qemu/tree/596dd7dd79870ff9eedc260cc7c800243da0ee16/roms)
+
 [WINQ-EMU runtime and corresponding source](https://github.com/kianfotovat/faro-qemu-manager/releases/tag/winq-emu-alpha10-47547670301)
