@@ -4,6 +4,7 @@
 // Display tab of the VM detail panel.
 
 use crate::ui::theme::card_frame;
+use crate::config::{SharedFolder, WinqAudio};
 
 use super::offers::*;
 use super::VmDetailView;
@@ -14,6 +15,10 @@ impl<'a> VmDetailView<'a> {
         ui.heading(self.i18n.t("tab_display"));
         ui.add_space(6.0);
 
+        if self.vm.winq.is_some() {
+            self.show_winq_display(ui);
+            return;
+        }
         card_frame(ui.visuals()).show(ui, |ui| {
             egui::Grid::new("vm_display_grid")
                 .num_columns(2)
@@ -88,6 +93,70 @@ impl<'a> VmDetailView<'a> {
                     );
                     ui.end_row();
                 });
+        });
+    }
+
+    fn show_winq_display(&mut self, ui: &mut egui::Ui) {
+        let winq = self.vm.winq.as_mut().expect("WINQ-EMU profile");
+        let i18n = self.i18n;
+        card_frame(ui.visuals()).show(ui, |ui| {
+            ui.label("WINQ-EMU · SDL · VirGL");
+            ui.label(i18n.t("winq_refresh"));
+            ui.checkbox(&mut winq.venus, i18n.t("winq_venus"));
+            ui.add_enabled_ui(winq.venus, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(i18n.t("winq_gpu_memory"));
+                    ui.add(egui::DragValue::new(&mut winq.host_memory_gib).range(1..=16).suffix(" GiB"));
+                });
+            });
+            ui.checkbox(&mut self.vm.display.fullscreen, i18n.t("fullscreen"));
+            ui.checkbox(&mut winq.clipboard, i18n.t("winq_clipboard"));
+            ui.checkbox(&mut winq.video_decode, i18n.t("winq_video_decode"));
+            ui.horizontal(|ui| {
+                ui.label(i18n.t("winq_audio"));
+                egui::ComboBox::from_id_salt("winq_audio")
+                    .selected_text(winq.audio.label())
+                    .show_ui(ui, |ui| {
+                        for audio in [WinqAudio::Virtio, WinqAudio::Hda, WinqAudio::Ac97, WinqAudio::Off] {
+                            ui.selectable_value(&mut winq.audio, audio, audio.label());
+                        }
+                    });
+            });
+        });
+        ui.add_space(8.0);
+        card_frame(ui.visuals()).show(ui, |ui| {
+            ui.heading(i18n.t("winq_shared_folders"));
+            if ui.button(i18n.t("winq_add_shared_folder")).clicked() {
+                if let Some(path) = rfd::FileDialog::new().pick_folder() {
+                    let tag = (1..).map(|index| format!("shared{index}"))
+                        .find(|tag| !winq.shared_folders.iter().any(|share| share.tag == *tag))
+                        .expect("unused mount tag");
+                    winq.shared_folders.push(SharedFolder { path, tag, security_model: "mapped-xattr".into() });
+                }
+            }
+            let mut remove = None;
+            for (index, share) in winq.shared_folders.iter_mut().enumerate() {
+                ui.push_id(index, |ui| {
+                    ui.label(share.path.display().to_string());
+                    ui.horizontal(|ui| {
+                        ui.label(i18n.t("winq_mount_tag"));
+                        ui.text_edit_singleline(&mut share.tag);
+                        egui::ComboBox::from_id_salt("security_model")
+                            .selected_text(&share.security_model)
+                            .show_ui(ui, |ui| {
+                                for model in ["mapped-xattr", "mapped", "passthrough", "none"] {
+                                    ui.selectable_value(&mut share.security_model, model.into(), model);
+                                }
+                            });
+                        if ui.button(i18n.t("remove")).clicked() {
+                            remove = Some(index);
+                        }
+                    });
+                });
+            }
+            if let Some(index) = remove {
+                winq.shared_folders.remove(index);
+            }
         });
     }
 }

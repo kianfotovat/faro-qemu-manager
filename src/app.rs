@@ -21,9 +21,9 @@ use crate::download::{
 use crate::i18n::I18n;
 use crate::preflight::{blocks, check_vm, Finding, HostFacts};
 use crate::qemu::{
-    build_qemu_args, create_disk_image, find_qemu_binary, find_qemu_img, find_uefi_firmware,
-    nvram_path_for, prepare_nvram, probe_capabilities, spawn_qemu, QemuCapabilities, QemuEvent,
-    UefiFirmware, VmProcess,
+    build_qemu_args, bundled_winq, create_disk_image, find_qemu_binary, find_qemu_img,
+    find_uefi_firmware, nvram_path_for, prepare_nvram, probe_capabilities, spawn_qemu_with_profile,
+    QemuCapabilities, QemuEvent, UefiFirmware, VmProcess,
 };
 use crate::qmp::{connect_tcp, free_local_port, qmp_args, uuid_args, Greeting, QmpClient};
 use crate::runstate::{self, now_secs, RunRecord};
@@ -110,6 +110,7 @@ pub struct FaroQemApp {
     /// time. The settings dialog shows it; a machine still resolves its own
     /// on launch, because that depends on the machine's architecture.
     pub qemu_binary: Option<PathBuf>,
+    winq_bin: Option<PathBuf>,
     /// The disk image being made right now, if any.
     pub disk_job: Option<DiskJob>,
     /// When the reattached machines were last asked whether they are still
@@ -371,8 +372,21 @@ impl FaroQemApp {
         // Resolved once here, read by every frame afterwards. The emulator
         // is searched for anyway to probe the capabilities, so the answer is
         // kept rather than thrown away.
-        let qemu_binary = find_qemu_binary(settings.qemu_dir.as_deref(), settings.default_arch);
-        let qemu_img = find_qemu_img(settings.qemu_dir.as_deref());
+        let winq_bin = std::env::current_exe()
+            .ok()
+            .as_deref()
+            .and_then(Path::parent)
+            .and_then(bundled_winq);
+        let qemu_binary = if settings.qemu_dir.is_none() && settings.default_arch == crate::config::Arch::X86_64 {
+            winq_bin.as_ref().map(|bin| bin.join("qemu-system-x86_64.exe"))
+        } else {
+            None
+        }.or_else(|| find_qemu_binary(settings.qemu_dir.as_deref(), settings.default_arch));
+        let qemu_img = if settings.qemu_dir.is_none() {
+            winq_bin.as_ref().map(|bin| bin.join("qemu-img.exe"))
+        } else {
+            None
+        }.or_else(|| find_qemu_img(settings.qemu_dir.as_deref()));
         let capabilities = qemu_binary
             .as_deref()
             .map(probe_capabilities)
@@ -408,6 +422,7 @@ impl FaroQemApp {
             runstate_path,
             qemu_img,
             qemu_binary,
+            winq_bin,
             disk_job: None,
             last_liveness_check: Instant::now(),
             vms_loaded,
@@ -443,20 +458,19 @@ impl FaroQemApp {
     /// The firmware search travels with it: both answers depend on which QEMU
     /// is in use, and both are too expensive to repeat while drawing.
     pub fn refresh_capabilities(&mut self) {
-        self.capabilities = find_qemu_binary(
-            self.settings.qemu_dir.as_deref(),
-            self.settings.default_arch,
-        )
-        .map(|bin| probe_capabilities(&bin))
-        .unwrap_or_default();
+        let dir = self.settings.qemu_dir.as_deref().or(self.winq_bin.as_deref());
+        self.qemu_binary = find_qemu_binary(dir, self.settings.default_arch);
+        self.capabilities = self.qemu_binary.as_deref().map(probe_capabilities).unwrap_or_default();
         self.uefi_firmware = find_uefi_firmware(self.settings.qemu_dir.as_deref());
-        // The two resolved paths travel with the capabilities: all three
-        // answers depend on which QEMU is in use.
-        self.qemu_img = find_qemu_img(self.settings.qemu_dir.as_deref());
-        self.qemu_binary = find_qemu_binary(
-            self.settings.qemu_dir.as_deref(),
-            self.settings.default_arch,
-        );
+        self.qemu_img = find_qemu_img(dir);
+    }
+
+    fn disk_tool(&self, vm: Option<&VmConfig>) -> Option<PathBuf> {
+        if vm.is_some_and(|vm| vm.winq.is_some()) {
+            self.winq_bin.as_ref().map(|bin| bin.join("qemu-img.exe"))
+        } else {
+            self.qemu_img.clone()
+        }
     }
 
     /// Point a duplicated machine at its own UEFI variable store.
@@ -510,8 +524,23 @@ impl FaroQemApp {
     /// from the disk's folder; the other way round the store would land
     /// beside the old disk and the machine would not start.
     pub fn create_from_wizard(&mut self, draft: VmConfig, disk_gb: u32) -> Result<Uuid, String> {
+        self.create_from_wizard_in(draft, disk_gb, self.settings.vm_dir_or_default())
+    }
+
+    fn create_from_wizard_in(
+        &mut self, draft: VmConfig, disk_gb: u32, root: PathBuf,
+    ) -> Result<Uuid, String> {
         let mut vm = draft;
-        let root = self.settings.vm_dir_or_default();
+        if self.vms_write_blocked {
+            return Err("The VM library is not writable".into());
+        }
+        let root = std::path::absolute(root).map_err(|e| e.to_string())?;
+        if vm.winq.is_some() && !vm.cdroms.first().is_some_and(|iso| iso.is_file()) {
+            return Err("Choose an existing Linux installation ISO".into());
+        }
+        if vm.winq.is_some() {
+            vm.storage_root = Some(root.clone());
+        }
         let folder = claim_vm_folder(&root, &vm.name, vm.id)?;
 
         if let Some(drive) = vm.drives.first_mut() {
@@ -538,19 +567,24 @@ impl FaroQemApp {
             };
         }
 
-        if let Some(drive) = vm.drives.first() {
-            if !drive.path.is_file() {
-                let qemu_img = find_qemu_img(self.settings.qemu_dir.as_deref())
-                    .ok_or_else(|| "qemu-img was not found; cannot create a disk".to_string())?;
-                create_disk_image(&qemu_img, &drive.path, drive.format, disk_gb)?;
-            }
-        }
         self.ensure_nvram(&vm)?;
+        if let Some(drive) = vm.drives.first() {
+            let img = self.disk_tool(Some(&vm))
+                .or_else(|| vm.winq.is_none().then(|| find_qemu_img(self.settings.qemu_dir.as_deref())).flatten())
+                .ok_or_else(|| "qemu-img was not found; cannot create a disk".to_string())?;
+            create_disk_image(&img, &drive.path, drive.format, disk_gb)?;
+        }
 
         let id = vm.id;
         self.vms.push(vm);
+        if let Err(error) = save_vms(&self.vms_path, &self.vms) {
+            let vm = self.vms.pop().expect("just appended");
+            if let Some(drive) = vm.drives.first() {
+                let _ = std::fs::remove_file(&drive.path);
+            }
+            return Err(error);
+        }
         self.selected_vm_id = Some(id);
-        self.save_vms_now();
         Ok(id)
     }
 
@@ -567,12 +601,16 @@ impl FaroQemApp {
         let Some(pos) = self.vms.iter().position(|v| v.id == id) else {
             return;
         };
+        if self.is_attached(id) || self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id)) {
+            self.push_notice(Notice::warning("Stop the VM and finish disk operations before duplicating it."));
+            return;
+        }
         let mut cloned = self.vms[pos].clone();
         cloned.id = Uuid::new_v4();
         cloned.name = format!("{} (Copy)", cloned.name);
         let new_id = cloned.id;
 
-        let root = self.settings.vm_dir_or_default();
+        let root = self.vm_storage_root(id);
 
         // What becomes of each image is decided before anything is copied,
         // so that no control-flow path can skip a drive and leave it shared
@@ -670,7 +708,7 @@ impl FaroQemApp {
     ///   this path, so taking it would delete a disk behind the user's back.
     pub fn folder_to_delete_with(&self, id: Uuid) -> Option<PathBuf> {
         let vm = self.vms.iter().find(|v| v.id == id)?;
-        let root = self.settings.vm_dir_or_default();
+        let root = self.vm_storage_root(id);
         let candidates = find_vm_folders(&root, id);
 
         let folder = match candidates.len() {
@@ -694,6 +732,7 @@ impl FaroQemApp {
                     Firmware::Uefi { nvram } => Some(nvram.as_path()),
                     Firmware::Bios { rom } => rom.as_deref(),
                 })
+                .chain(other.winq.iter().flat_map(|winq| winq.shared_folders.iter().map(|share| share.path.as_path())))
                 .any(|path| is_inside(&folder, path))
         });
 
@@ -708,6 +747,10 @@ impl FaroQemApp {
     /// disk the user pointed at their own documents must not drag that
     /// directory away with it.
     pub fn delete_vm(&mut self, id: Uuid, with_folder: bool) {
+        if self.is_attached(id) || self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id)) {
+            self.push_notice(Notice::warning("Stop the VM and finish disk operations before removing it."));
+            return;
+        }
         let folder = with_folder
             .then(|| self.folder_to_delete_with(id))
             .flatten();
@@ -724,10 +767,6 @@ impl FaroQemApp {
         }
         self.download_status.remove(&id);
 
-        // Deleting a machine takes its process with it: the files are about
-        // to go, so asking the guest to shut down politely has nothing left
-        // to shut down onto.
-        let _ = self.force_stop_vm(id);
         self.status_map.remove(&id);
         self.console_logs.remove(&id);
         self.cli_previews.remove(&id);
@@ -939,7 +978,7 @@ impl FaroQemApp {
         check_vm(
             vm,
             &self.host,
-            Some(&self.capabilities),
+            vm.winq.is_none().then_some(&self.capabilities),
             self.uefi_firmware.as_ref(),
             &self.i18n,
         )
@@ -1104,11 +1143,22 @@ impl FaroQemApp {
             }
         }
 
-        let qemu_bin = find_qemu_binary(self.settings.qemu_dir.as_deref(), vm.arch);
+        if vm.winq.is_some() && self.disk_job.as_ref().is_some_and(|job| job.attach_to == Some(id)) {
+            return Err("Wait for the disk operation to finish before starting the VM".into());
+        }
+        let qemu_bin = if vm.winq.is_some() {
+            self.winq_bin.as_ref().map(|bin| bin.join("qemu-system-x86_64w.exe"))
+        } else {
+            find_qemu_binary(self.settings.qemu_dir.as_deref().or(self.winq_bin.as_deref()), vm.arch)
+        };
         let bin_path = match qemu_bin {
             Some(path) => path,
             None => {
-                let err_msg = format!("QEMU binary not found for {}", vm.arch.as_str());
+                let err_msg = if vm.winq.is_some() {
+                    "WINQ-EMU runtime is missing. Extract the complete FARO portable package.".into()
+                } else {
+                    format!("QEMU binary not found for {}", vm.arch.as_str())
+                };
                 self.status_map.insert(id, VmStatus::Error(err_msg.clone()));
                 let log_buf = self.console_logs.entry(id).or_default();
                 log_buf.push_error(&err_msg);
@@ -1188,7 +1238,7 @@ impl FaroQemApp {
         // guest that outlived the application still has a console to come
         // back to (spec section 7.3, point 4).
         let log_path = self.log_path_for(id);
-        match spawn_qemu(&bin_path, &args, tx, Some(&log_path)) {
+        match spawn_qemu_with_profile(&bin_path, &args, tx, Some(&log_path), vm.winq.as_ref()) {
             Ok(proc) => {
                 let pid = proc.pid();
                 self.running_processes
@@ -1224,7 +1274,7 @@ impl FaroQemApp {
     /// when the folder goes; otherwise under `logs/` beside the
     /// configuration, named after the machine.
     pub fn log_path_for(&self, id: Uuid) -> PathBuf {
-        if let Some(folder) = find_vm_folders(&self.settings.vm_dir_or_default(), id).pop() {
+        if let Some(folder) = find_vm_folders(&self.vm_storage_root(id), id).pop() {
             return folder.join("console.log");
         }
         let base = self
@@ -1233,6 +1283,12 @@ impl FaroQemApp {
             .map(|d| d.to_path_buf())
             .unwrap_or_default();
         base.join("logs").join(format!("{}.log", id))
+    }
+
+    fn vm_storage_root(&self, id: Uuid) -> PathBuf {
+        self.vms.iter().find(|vm| vm.id == id)
+            .and_then(|vm| vm.storage_root.clone())
+            .unwrap_or_else(|| self.settings.vm_dir_or_default())
     }
 
     /// Note this machine in the run state file, so the next start of the
@@ -1472,7 +1528,8 @@ impl FaroQemApp {
     /// is attached to the machine that was selected when this started —
     /// which is the machine whose panel the dialog belongs to.
     pub fn start_disk_creation(&mut self, target: PathBuf, format: DriveFormat, size_gb: u32) {
-        let Some(img) = self.qemu_img.clone() else {
+        let vm = self.vms.iter().find(|vm| Some(vm.id) == self.selected_vm_id);
+        let Some(img) = self.disk_tool(vm) else {
             self.create_disk_modal.status_msg =
                 Some(Err(self.i18n.t("qemu_img_missing").to_string()));
             return;
@@ -1693,6 +1750,9 @@ impl FaroQemApp {
         match action {
             SidebarAction::SelectVm(id) => {
                 self.selected_vm_id = Some(id);
+            }
+            SidebarAction::NewVm if self.winq_bin.is_some() && self.settings.qemu_dir.is_none() => {
+                self.wizard = WizardState::opened_winq(self.settings.vm_dir_or_default());
             }
             SidebarAction::NewVm if self.settings.creation_mode == CreationMode::Wizard => {
                 self.wizard = WizardState::opened();
@@ -2076,7 +2136,7 @@ impl FaroQemApp {
             self.selected_folder_for = self.selected_vm_id;
             self.selected_folder = self
                 .selected_vm_id
-                .and_then(|id| find_vm_folders(&self.settings.vm_dir_or_default(), id).pop());
+                .and_then(|id| find_vm_folders(&self.vm_storage_root(id), id).pop());
         }
         let selected_folder = self.selected_folder.clone();
         let download_status = self
@@ -2116,7 +2176,7 @@ impl FaroQemApp {
                         .get(&id)
                         .and_then(|s| s.shutting_down_since());
                     let cli_cmd = self.cli_previews.get(&id).map(|s| s.as_str());
-                    let qemu_img = self.qemu_img.clone();
+                    let qemu_img = self.disk_tool(Some(&self.vms[pos]));
                     let findings = self.findings_for(&self.vms[pos]);
 
                     let console_buf = self.console_logs.entry(id).or_default();
@@ -2204,7 +2264,8 @@ impl FaroQemApp {
                         .as_deref()
                         .and_then(VmTemplate::by_key)
                         .and_then(|t| t.iso_source);
-                    match self.create_from_wizard(vm, disk_gb) {
+                    let root = self.wizard.storage_root.clone().unwrap_or_else(|| self.settings.vm_dir_or_default());
+                    match self.create_from_wizard_in(vm, disk_gb, root) {
                         Ok(id) => {
                             if wanted_download {
                                 if let Some(key) = source {

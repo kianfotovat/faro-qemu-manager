@@ -312,6 +312,67 @@ pub fn migrate_firmware(vm: &mut VmConfig) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WinqAudio {
+    #[default]
+    Virtio,
+    Hda,
+    Ac97,
+    Off,
+}
+
+impl WinqAudio {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Virtio => "VirtIO",
+            Self::Hda => "Intel HDA",
+            Self::Ac97 => "AC97",
+            Self::Off => "Off",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub enum WinqBoot {
+    #[default]
+    InstallerFirst,
+    DiskFirst,
+    NetworkFirst,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedFolder {
+    pub path: PathBuf,
+    pub tag: String,
+    pub security_model: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WinqConfig {
+    pub venus: bool,
+    pub host_memory_gib: u32,
+    pub audio: WinqAudio,
+    pub clipboard: bool,
+    pub video_decode: bool,
+    pub shared_folders: Vec<SharedFolder>,
+    pub boot: WinqBoot,
+}
+
+impl Default for WinqConfig {
+    fn default() -> Self {
+        Self {
+            venus: true,
+            host_memory_gib: 4,
+            audio: WinqAudio::default(),
+            clipboard: true,
+            video_decode: false,
+            shared_folders: Vec::new(),
+            boot: WinqBoot::default(),
+        }
+    }
+}
+
 /// Complete configuration profile for a Virtual Machine
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VmConfig {
@@ -339,6 +400,10 @@ pub struct VmConfig {
     pub cdroms: Vec<PathBuf>,
     #[serde(default)]
     pub display: DisplayConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub winq: Option<WinqConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage_root: Option<PathBuf>,
     #[serde(default)]
     pub network: NetworkConfig,
     #[serde(default)]
@@ -369,10 +434,24 @@ impl VmConfig {
             drives: Vec::new(),
             cdroms: Vec::new(),
             display: DisplayConfig::default(),
+            winq: None,
+            storage_root: None,
             network: NetworkConfig::default(),
             extra_args: String::new(),
             template: None,
         }
+    }
+
+    pub fn new_winq(name: impl Into<String>) -> Self {
+        let mut vm = Self::new_default(name, Arch::X86_64);
+        vm.machine_type = "q35".into();
+        vm.cpu_model = "host".into();
+        vm.cpu_cores = 4;
+        vm.memory_mb = 4096;
+        vm.accel = Accelerator::WHPX;
+        vm.network.nic_model = "virtio-net-pci".into();
+        vm.winq = Some(WinqConfig::default());
+        vm
     }
 }
 

@@ -1,0 +1,63 @@
+name: Build FARO for Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      frontend_only:
+        description: Compile and test the frontend only
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Select the Windows Rust toolchain
+        run: rustup default stable-x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Compile the frontend
+        run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FARO-Windows-x64-frontend
+          path: target/release/faro-qem.exe
+          if-no-files-found: error
+      - name: Test the frontend
+        run: cargo test --release
+
+  portable:
+    if: ${{ !inputs.frontend_only }}
+    needs: frontend
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: FARO-Windows-x64-frontend
+          path: frontend
+      - name: Download and verify the pinned WINQ-EMU runtime
+        shell: pwsh
+        run: |
+          $pin = Get-Content packaging/winq-backend.json -Raw | ConvertFrom-Json
+          $base = "https://github.com/kianfotovat/faro-qemu-manager/releases/download/$($pin.release)"
+          Invoke-WebRequest "$base/$($pin.asset)" -OutFile $pin.asset
+          Invoke-WebRequest "$base/WINQ-EMU-Alpha10-notices.zip" -OutFile WINQ-EMU-Alpha10-notices.zip
+      - name: Assemble and smoke-test the portable package
+        shell: pwsh
+        run: |
+          ./packaging/build-winq-portable.ps1 -Frontend frontend/faro-qem.exe `
+            -Backend WINQ-EMU-Alpha10-Portable.zip -Notices WINQ-EMU-Alpha10-notices.zip `
+            -Output dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FARO-WINQ-EMU-Windows-x64-portable
+          path: |
+            dist/*.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error

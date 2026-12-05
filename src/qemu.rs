@@ -1,5 +1,6 @@
 use crate::config::{
-    Accelerator, Arch, DriveConfig, DriveFormat, DriveInterface, Firmware, VmConfig,
+    Accelerator, Arch, DriveConfig, DriveFormat, DriveInterface, Firmware, VmConfig, WinqAudio,
+    WinqBoot, WinqConfig,
 };
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
@@ -171,6 +172,22 @@ pub fn find_qemu_img(custom_dir: Option<&Path>) -> Option<PathBuf> {
     };
 
     search_binary_candidates(custom_dir, &candidate_names)
+}
+
+/// The portable distribution keeps the original WINQ-EMU runtime together.
+pub fn bundled_winq(exe_dir: &Path) -> Option<PathBuf> {
+    let bin = exe_dir.join("WINQ-EMU").join("bin");
+    [
+        "qemu-system-x86_64w.exe",
+        "qemu-img.exe",
+        "SDL2.dll",
+        "libvirglrenderer-1.dll",
+        "libspice-server-1.dll",
+        "share/bios-256k.bin",
+    ]
+    .iter()
+    .all(|name| bin.join(name).is_file())
+    .then_some(bin)
 }
 
 /// What the installed QEMU can do, as reported by its own help output.
@@ -496,6 +513,14 @@ pub fn build_drive_args(drives: &[DriveConfig], machine: &str) -> (Vec<String>, 
 /// index is named at all — QEMU hands out the next free slot — unless the
 /// disks are on explicit devices, in which case the CD-ROMs must be too.
 pub fn build_cdrom_args(cdroms: &[PathBuf], ide: &mut IdeLayout) -> Vec<String> {
+    build_cdrom_args_indexed(cdroms, ide, None)
+}
+
+fn build_cdrom_args_indexed(
+    cdroms: &[PathBuf],
+    ide: &mut IdeLayout,
+    first_boot_index: Option<u32>,
+) -> Vec<String> {
     let mut args = Vec::new();
 
     for (idx, cdrom) in cdroms.iter().enumerate() {
@@ -504,12 +529,14 @@ pub fn build_cdrom_args(cdroms: &[PathBuf], ide: &mut IdeLayout) -> Vec<String> 
         }
         let file = escape_opt_value(&cdrom.display().to_string());
 
-        if ide.explicit {
+        if ide.explicit || first_boot_index.is_some() {
             let id = format!("{}-cdrom-{}", ID_PREFIX, idx);
             args.push("-drive".to_string());
             args.push(format!("media=cdrom,if=none,id={},file={}", id, file));
             args.push("-device".to_string());
-            args.push(format!("ide-cd,drive={}{}", id, ide.take_slot()));
+            let mut device = format!("ide-cd,drive={}{}", id, ide.take_slot());
+            append_bootindex(&mut device, first_boot_index.map(|first| first + idx as u32));
+            args.push(device);
         } else {
             args.push("-drive".to_string());
             args.push(format!("media=cdrom,file={}", file));
@@ -725,6 +752,55 @@ fn build_vga_args(arch: Arch, vga_type: &str) -> Vec<String> {
     }
 }
 
+fn extend_winq_display(args: &mut Vec<String>, winq: &WinqConfig) -> Result<(), String> {
+    let gpu = if winq.venus {
+        if !(1..=16).contains(&winq.host_memory_gib) {
+            return Err("WINQ-EMU GPU host memory must be between 1 and 16 GiB".into());
+        }
+        format!("virtio-vga-gl,blob=on,hostmem={}G,venus=on", winq.host_memory_gib)
+    } else {
+        "virtio-vga-gl".into()
+    };
+    args.extend(["-vga".into(), "none".into(), "-device".into(), gpu]);
+    args.extend(["-L", "share", "-display", "sdl,gl=on"].map(String::from));
+    for device in match winq.audio {
+        WinqAudio::Virtio => &["virtio-sound-pci"][..],
+        WinqAudio::Hda => &["intel-hda", "hda-duplex"],
+        WinqAudio::Ac97 => &["AC97"],
+        WinqAudio::Off => &[],
+    } {
+        args.extend(["-device".into(), (*device).into()]);
+    }
+    if winq.clipboard {
+        args.extend([
+            "-device", "virtio-serial-pci",
+            "-chardev", "qemu-vdagent,id=vdagent,name=vdagent,clipboard=on",
+            "-device", "virtserialport,chardev=vdagent,id=vdagent,name=com.redhat.spice.0",
+        ].map(String::from));
+    }
+    let mut tags = std::collections::HashSet::new();
+    for (index, share) in winq.shared_folders.iter().enumerate() {
+        let tag = share.tag.trim();
+        if tag.is_empty() || tag.len() > 31 || !tags.insert(tag) {
+            return Err("Each shared folder needs a unique mount tag of 1–31 bytes".into());
+        }
+        if !share.path.is_dir() {
+            return Err(format!("Shared folder not found: {}", share.path.display()));
+        }
+        if !matches!(share.security_model.as_str(), "mapped-xattr" | "mapped" | "passthrough" | "none") {
+            return Err(format!("Unsupported 9p security model: {}", share.security_model));
+        }
+        let path = std::path::absolute(&share.path).map_err(|e| e.to_string())?;
+        args.extend([
+            "-fsdev".into(),
+            format!("local,id=fsdev{index},path={},security_model={}", escape_opt_value(&path.to_string_lossy()), share.security_model),
+            "-device".into(),
+            format!("virtio-9p-pci,fsdev=fsdev{index},mount_tag={}", escape_opt_value(tag)),
+        ]);
+    }
+    Ok(())
+}
+
 /// Construct command-line arguments to launch QEMU for the given `VmConfig`.
 ///
 /// `uefi` is the firmware pair the caller resolved, which is also how the
@@ -736,6 +812,10 @@ fn build_vga_args(arch: Arch, vga_type: &str) -> Vec<String> {
 /// installed under BIOS can never boot again once the firmware is found, so
 /// the quiet fallback destroys exactly the installation it was meant to save.
 pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec<String>, String> {
+    let winq = vm.winq.as_ref();
+    if winq.is_some() && (vm.arch != Arch::X86_64 || !matches!(vm.firmware, Firmware::Bios { .. })) {
+        return Err("The WINQ-EMU profile requires x86-64 and BIOS firmware".into());
+    }
     if matches!(vm.firmware, Firmware::Uefi { .. }) && uefi.is_none() {
         return Err(format!(
             "No UEFI firmware found for {}. Starting this machine as BIOS would              install a guest that can never boot again, so the launch is refused.              Set the QEMU directory in the settings.",
@@ -746,17 +826,19 @@ pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec
     let mut args = Vec::new();
 
     // 1. Machine and accelerator
-    let machine_type = if vm.machine_type.trim().is_empty() {
+    let machine_type = if winq.is_some() {
+        "q35"
+    } else if vm.machine_type.trim().is_empty() {
         vm.arch.default_machine()
     } else {
         vm.machine_type.trim()
     };
-    let accel_flag = resolve_accelerator(vm.accel);
+    let accel_flag = if winq.is_some() { "whpx" } else { resolve_accelerator(vm.accel) };
     args.push("-machine".to_string());
     args.push(format!("{},accel={}", machine_type, accel_flag));
 
     // 2. CPU model and core count
-    let cpu_model = vm.cpu_model.trim();
+    let cpu_model = if winq.is_some() { "host" } else { vm.cpu_model.trim() };
     if !cpu_model.is_empty() {
         // "host" requires KVM on Linux or WHPX on Windows. If TCG fallback, map "host" to "max".
         let effective_cpu = if cpu_model.eq_ignore_ascii_case("host") && accel_flag == "tcg" {
@@ -779,34 +861,65 @@ pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec
     }
 
     // 4. Drives
-    let (drive_args, mut ide) = build_drive_args(&vm.drives, machine_type);
+    let mut drives = vm.drives.clone();
+    let mut cdroms = vm.cdroms.clone();
+    let mut firmware = vm.firmware.clone();
+    let mut cdrom_boot = None;
+    if let Some(winq) = winq {
+        let mut disk_order: Vec<_> = (0..drives.len()).collect();
+        disk_order.sort_by_key(|&idx| drives[idx].boot_index.unwrap_or(u32::MAX));
+        let first_disk = match winq.boot {
+            WinqBoot::InstallerFirst => cdroms.len() as u32,
+            WinqBoot::NetworkFirst => 1,
+            WinqBoot::DiskFirst => 0,
+        };
+        cdrom_boot = Some(if winq.boot == WinqBoot::InstallerFirst {
+            0
+        } else {
+            first_disk + drives.len() as u32
+        });
+        for (priority, idx) in disk_order.into_iter().enumerate() {
+            drives[idx].boot_index = Some(first_disk + priority as u32);
+            drives[idx].path = std::path::absolute(&drives[idx].path).map_err(|e| e.to_string())?;
+        }
+        for iso in cdroms.iter_mut().filter(|iso| !iso.as_os_str().is_empty()) {
+            *iso = std::path::absolute(&*iso).map_err(|e| e.to_string())?;
+        }
+        if let Firmware::Bios { rom: Some(rom) } = &mut firmware {
+            *rom = std::path::absolute(&*rom).map_err(|e| e.to_string())?;
+        }
+    }
+    let (drive_args, mut ide) = build_drive_args(&drives, machine_type);
     args.extend(drive_args);
 
     // 5. CD-ROMs, continuing the IDE slots the disks left free
-    args.extend(build_cdrom_args(&vm.cdroms, &mut ide));
+    args.extend(build_cdrom_args_indexed(&cdroms, &mut ide, cdrom_boot));
 
     // 6. Firmware
-    args.extend(build_firmware_args(&vm.firmware, uefi));
+    args.extend(build_firmware_args(&firmware, uefi));
 
     // 7. Display and VGA
     let vga_type = vm.display.vga_type.trim();
-    args.extend(build_vga_args(vm.arch, vga_type));
-
-    let display_backend = vm.display.display_backend.trim();
-    if !display_backend.is_empty() {
-        let display_arg = if vga_type.eq_ignore_ascii_case("none") {
-            display_backend.to_string()
-        } else if display_backend.eq_ignore_ascii_case("default") {
-            "default,show-cursor=on".to_string()
-        } else if display_backend.eq_ignore_ascii_case("gtk")
-            || display_backend.eq_ignore_ascii_case("sdl")
-        {
-            format!("{},show-cursor=on", display_backend)
-        } else {
-            display_backend.to_string()
-        };
-        args.push("-display".to_string());
-        args.push(display_arg);
+    if let Some(winq) = winq {
+        extend_winq_display(&mut args, winq)?;
+    } else {
+        args.extend(build_vga_args(vm.arch, vga_type));
+        let display_backend = vm.display.display_backend.trim();
+        if !display_backend.is_empty() {
+            let display_arg = if vga_type.eq_ignore_ascii_case("none") {
+                display_backend.to_string()
+            } else if display_backend.eq_ignore_ascii_case("default") {
+                "default,show-cursor=on".to_string()
+            } else if display_backend.eq_ignore_ascii_case("gtk")
+                || display_backend.eq_ignore_ascii_case("sdl")
+            {
+                format!("{},show-cursor=on", display_backend)
+            } else {
+                display_backend.to_string()
+            };
+            args.push("-display".to_string());
+            args.push(display_arg);
+        }
     }
 
     if vm.display.fullscreen {
@@ -818,7 +931,7 @@ pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec
     // elsewhere QEMU answers "No 'usb-bus' bus found for device 'usb-tablet'",
     // so the controller is named explicitly.
     let has_tablet = vm.extra_args.contains("tablet") || vm.extra_args.contains("mouse");
-    if !has_tablet && !vga_type.eq_ignore_ascii_case("none") {
+    if !has_tablet && (winq.is_some() || !vga_type.eq_ignore_ascii_case("none")) {
         match vm.arch {
             Arch::X86_64 | Arch::I386 => args.push("-usb".to_string()),
             _ => {
@@ -831,7 +944,13 @@ pub fn build_qemu_args(vm: &VmConfig, uefi: Option<&UefiFirmware>) -> Result<Vec
     }
 
     // 8. Network configuration
-    args.extend(build_network_args(&vm.network));
+    let mut network_args = build_network_args(&vm.network);
+    if winq.is_some_and(|settings| settings.boot == WinqBoot::NetworkFirst) {
+        if let Some(device) = network_args.iter_mut().find(|arg| arg.contains(",netdev=")) {
+            device.push_str(",bootindex=0");
+        }
+    }
+    args.extend(network_args);
 
     // 9. Extra arguments (parsed with shell escaping)
     if !vm.extra_args.trim().is_empty() {
@@ -860,23 +979,38 @@ pub fn create_disk_image(
         }
     }
 
-    let output = Command::new(qemu_img)
+    std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| format!("Cannot create disk {}: {}", path.display(), e))?;
+    let result = qemu_img_output(qemu_img, |command| {
+        command
         .arg("create")
         .arg("-f")
         .arg(format.as_str())
         .arg(path)
-        .arg(format!("{}G", size_gb))
-        .output()
-        .map_err(|e| {
-            format!(
-                "Failed to execute qemu-img at '{}': {}",
-                qemu_img.display(),
-                e
-            )
-        })?;
+        .arg(format!("{}G", size_gb));
+    });
+    if result.is_err() {
+        let _ = std::fs::remove_file(path);
+    }
+    result.map(|_| ())
+}
 
+fn qemu_img_output(qemu_img: &Path, args: impl FnOnce(&mut Command)) -> Result<Vec<u8>, String> {
+    let mut command = Command::new(qemu_img);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    args(&mut command);
+    let output = command.output().map_err(|e| {
+        format!("Failed to execute qemu-img at '{}': {}", qemu_img.display(), e)
+    })?;
     if output.status.success() {
-        Ok(())
+        Ok(output.stdout)
     } else {
         let err_msg = String::from_utf8_lossy(&output.stderr);
         let out_msg = String::from_utf8_lossy(&output.stdout);
@@ -893,6 +1027,24 @@ pub fn create_disk_image(
             msg
         ))
     }
+}
+
+pub fn disk_capacity(qemu_img: &Path, drive: &DriveConfig) -> Result<u64, String> {
+    let json = qemu_img_output(qemu_img, |command| {
+        command.args(["info", "--output=json", "-f", drive.format.as_str()]).arg(&drive.path);
+    })?;
+    let info: serde_json::Value = serde_json::from_slice(&json).map_err(|e| e.to_string())?;
+    info["virtual-size"].as_u64().ok_or_else(|| "qemu-img did not report a virtual size".into())
+}
+
+pub fn grow_disk(qemu_img: &Path, drive: &DriveConfig, size_gib: u32) -> Result<(), String> {
+    let size = u64::from(size_gib) * (1 << 30);
+    if size <= disk_capacity(qemu_img, drive)? {
+        return Err("The new capacity must exceed the current virtual disk size".into());
+    }
+    qemu_img_output(qemu_img, |command| {
+        command.args(["resize", "-f", drive.format.as_str()]).arg(&drive.path).arg(size.to_string());
+    }).map(|_| ())
 }
 
 /// Events emitted during the lifecycle of a QEMU process.
@@ -1102,7 +1254,30 @@ pub fn spawn_qemu(
     event_tx: Sender<QemuEvent>,
     log: Option<&Path>,
 ) -> Result<VmProcess, String> {
-    let mut cmd = Command::new(binary);
+    spawn_qemu_with_profile(binary, args, event_tx, log, None)
+}
+
+pub fn winq_command(binary: &Path, settings: &WinqConfig) -> Command {
+    let mut command = Command::new(binary);
+    if let Some(bin) = binary.parent() {
+        command.current_dir(bin);
+    }
+    if settings.video_decode {
+        command.env("WINQ_VAAPI", "1");
+    } else {
+        command.env_remove("WINQ_VAAPI");
+    }
+    command
+}
+
+pub fn spawn_qemu_with_profile(
+    binary: &Path,
+    args: &[String],
+    event_tx: Sender<QemuEvent>,
+    log: Option<&Path>,
+    winq: Option<&WinqConfig>,
+) -> Result<VmProcess, String> {
+    let mut cmd = winq.map_or_else(|| Command::new(binary), |settings| winq_command(binary, settings));
     cmd.args(args);
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());

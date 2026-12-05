@@ -709,15 +709,19 @@ impl<'a> VmDetailView<'a> {
             .auto_shrink([false, false])
             .show(ui, |ui| match *self.active_tab {
                 DetailTab::System => self.show_system_tab(ui),
-                DetailTab::Storage => self.show_storage_tab(ui),
+                DetailTab::Storage => {
+                    ui.add_enabled_ui(!self.is_running, |ui| self.show_storage_tab(ui));
+                }
                 DetailTab::Display => self.show_display_tab(ui),
                 DetailTab::Network => self.show_network_tab(ui),
                 DetailTab::Console => self.show_console_tab(ui),
             });
 
         // 4. Modal Dialog: Create New Disk Image
-        if let Some(a) = self.show_create_disk_modal(ui.ctx()) {
-            action = Some(a);
+        if !self.is_running {
+            if let Some(a) = self.show_create_disk_modal(ui.ctx()) {
+                action = Some(a);
+            }
         }
 
         action

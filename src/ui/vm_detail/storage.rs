@@ -17,6 +17,25 @@ use super::VmDetailView;
 impl<'a> VmDetailView<'a> {
     /// Tab 2: Storage & Media
     pub(super) fn show_storage_tab(&mut self, ui: &mut egui::Ui) {
+        if let Some(winq) = &mut self.vm.winq {
+            ui.horizontal(|ui| {
+                ui.label(self.i18n.t("winq_boot_priority"));
+                let choices = [
+                    (crate::config::WinqBoot::InstallerFirst, "winq_boot_installer"),
+                    (crate::config::WinqBoot::DiskFirst, "winq_boot_disk"),
+                    (crate::config::WinqBoot::NetworkFirst, "winq_boot_network"),
+                ];
+                let selected = choices.iter().find(|(mode, _)| *mode == winq.boot).unwrap().1;
+                egui::ComboBox::from_id_salt("winq_boot")
+                    .selected_text(self.i18n.t(selected))
+                    .show_ui(ui, |ui| {
+                        for (mode, label) in choices {
+                            ui.selectable_value(&mut winq.boot, mode, self.i18n.t(label));
+                        }
+                    });
+            });
+            ui.add_space(8.0);
+        }
         ui.heading(self.i18n.t("tab_storage"));
         ui.add_space(6.0);
 

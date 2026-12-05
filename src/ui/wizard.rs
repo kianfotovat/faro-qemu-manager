@@ -3,7 +3,10 @@
 
 use std::path::{Path, PathBuf};
 
-use crate::config::{Accelerator, Arch, DriveInterface, Firmware, PortForwardRule, VmConfig};
+use crate::config::{
+    Accelerator, Arch, DriveConfig, DriveFormat, DriveInterface, Firmware, PortForwardRule,
+    VmConfig,
+};
 use crate::i18n::I18n;
 use crate::qemu::{nvram_path_for, QemuCapabilities};
 use crate::templates::VmTemplate;
@@ -60,6 +63,7 @@ pub struct WizardState {
     /// Size of the disk image to make. Not part of the configuration, which
     /// only records where the disk is.
     pub disk_gb: u32,
+    pub storage_root: Option<PathBuf>,
     /// Whether the user asked for the ISO to be fetched. Private, because
     /// the answer is not this flag alone -- see
     /// [`WizardState::wants_download`]. Two sources for one question is how
@@ -81,6 +85,7 @@ impl Default for WizardState {
             network_open: false,
             draft: None,
             disk_gb: DEFAULT_DISK_GB,
+            storage_root: None,
             download_requested: false,
             page_problem: None,
         }
@@ -117,6 +122,9 @@ impl WizardState {
         }
         if self.name.trim().is_empty() {
             return Some("wizard_needs_name");
+        }
+        if self.is_winq() && !Path::new(self.iso.trim()).is_file() {
+            return Some("winq_iso_required");
         }
         None
     }
@@ -246,6 +254,27 @@ impl WizardState {
         }
     }
 
+    pub fn opened_winq(storage_root: PathBuf) -> Self {
+        let mut vm = VmConfig::new_winq("");
+        vm.drives.push(DriveConfig {
+            path: "disk.qcow2".into(),
+            format: DriveFormat::Qcow2,
+            interface: DriveInterface::VirtIO,
+            boot_index: None,
+        });
+        Self {
+            open: true,
+            draft: Some(vm),
+            storage_root: Some(storage_root),
+            disk_gb: 64,
+            ..Self::default()
+        }
+    }
+
+    fn is_winq(&self) -> bool {
+        self.draft.as_ref().is_some_and(|vm| vm.winq.is_some())
+    }
+
     /// Close without creating anything.
     fn dismiss(&mut self) {
         self.open = false;
@@ -327,12 +356,19 @@ impl<'a> WizardDialog<'a> {
                     .max_height((room - 120.0).max(120.0))
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
-                        self.gallery(ui);
-                        ui.add_space(8.0);
+                        let winq = self.state.is_winq();
+                        if !winq {
+                            self.gallery(ui);
+                            ui.add_space(8.0);
+                        }
                         self.always_visible_fields(ui);
                         ui.add_space(8.0);
-                        self.hardware_block(ui);
-                        self.network_block(ui);
+                        if winq {
+                            self.winq_hardware(ui);
+                        } else {
+                            self.hardware_block(ui);
+                            self.network_block(ui);
+                        }
                         self.notices(ui);
                     });
                 ui.add_space(8.0);
@@ -345,6 +381,36 @@ impl<'a> WizardDialog<'a> {
             return Some(WizardAction::Cancel);
         }
         action
+    }
+
+    fn winq_hardware(&mut self, ui: &mut egui::Ui) {
+        let vm = self.state.draft.as_mut().expect("WINQ-EMU draft");
+        egui::Grid::new("winq_wizard_hardware")
+            .num_columns(2)
+            .spacing([16.0, 10.0])
+            .show(ui, |ui| {
+                ui.label(self.i18n.t("winq_storage_location"));
+                if let Some(root) = &mut self.state.storage_root {
+                    ui.horizontal(|ui| {
+                        ui.label(root.display().to_string());
+                        if ui.button(self.i18n.t("browse")).clicked() {
+                            if let Some(folder) = rfd::FileDialog::new().set_directory(&*root).pick_folder() {
+                                *root = folder;
+                            }
+                        }
+                    });
+                }
+                ui.end_row();
+                ui.label(self.i18n.t("cores"));
+                ui.add(egui::DragValue::new(&mut vm.cpu_cores).range(1..=64));
+                ui.end_row();
+                ui.label(self.i18n.t("memory_mb"));
+                ui.add(egui::DragValue::new(&mut vm.memory_mb).range(512..=262_144).speed(128).suffix(" MiB"));
+                ui.end_row();
+                ui.label(self.i18n.t("winq_disk_capacity"));
+                ui.add(egui::DragValue::new(&mut self.state.disk_gb).range(1..=4096).suffix(" GiB"));
+                ui.end_row();
+            });
     }
 
     /// The tile gallery: six templates plus one empty tile.

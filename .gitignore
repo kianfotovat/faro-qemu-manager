@@ -12,3 +12,4 @@ FLUX-*.jpeg
 
 # Release artefacts, built by packaging/build-release.ps1
 /dist
+/.winq-integration/

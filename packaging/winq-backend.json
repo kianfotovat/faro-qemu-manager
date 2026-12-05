@@ -1,0 +1,17 @@
+{
+  "version": "Alpha 10",
+  "repository": "kianfotovat/winq-emu",
+  "commit": "23ff59c8abb54403d42933a7f45389be2db3a8a0",
+  "run": 47547670301,
+  "artifact": 15944274685,
+  "artifactSha256": "55faeb50973ed9e26228fd6f9a9518561a2fa77f4c6893b0d300855254736c12",
+  "asset": "WINQ-EMU-Alpha10-Portable.zip",
+  "sha256": "782c19631731fd2624a2bcce820915ed48cd85a93adc79d8ece61ddb5b479884",
+  "release": "winq-emu-alpha10-47547670301",
+  "qemuVersion": "11.0.0",
+  "qemuRepository": "cmspam/winq-emu-qemu",
+  "qemuBase": "596dd7dd79870ff9eedc260cc7c800243da0ee16",
+  "qemuPatched": "f69bd6b257806536ad8c834834c472de25e75f8b",
+  "virglrendererRepository": "cmspam/winq-emu-virglrenderer",
+  "virglrendererCommit": "e80354b8f5a0dedc62374b905a181874682659cc"
+}
