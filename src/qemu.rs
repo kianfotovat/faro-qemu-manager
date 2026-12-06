@@ -773,9 +773,11 @@ fn extend_winq_display(args: &mut Vec<String>, winq: &WinqConfig) -> Result<(), 
         args.extend(["-device".into(), (*device).into()]);
     }
     if winq.clipboard {
+        // The guest agent adds an absolute mouse by default, which makes SDL
+        // release at the edges and re-grab on motion even without a USB tablet.
         args.extend([
             "-device", "virtio-serial-pci",
-            "-chardev", "qemu-vdagent,id=vdagent,name=vdagent,clipboard=on",
+            "-chardev", "qemu-vdagent,id=vdagent,name=vdagent,clipboard=on,mouse=off",
             "-device", "virtserialport,chardev=vdagent,id=vdagent,name=com.redhat.spice.0",
         ].map(String::from));
     }

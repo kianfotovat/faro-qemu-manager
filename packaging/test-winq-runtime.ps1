@@ -67,9 +67,8 @@ try {
         '-device', 'virtio-blk-pci,drive=disk,bootindex=1',
         '-drive', "file=$($iso.Replace(',', ',,')),if=none,media=cdrom,id=iso",
         '-device', 'ide-cd,bus=ide.0,unit=0,drive=iso,bootindex=0',
-        '-usb', '-device', 'usb-tablet',
         '-device', 'virtio-serial-pci',
-        '-chardev', 'qemu-vdagent,id=vdagent,name=vdagent,clipboard=on',
+        '-chardev', 'qemu-vdagent,id=vdagent,name=vdagent,clipboard=on,mouse=off',
         '-device', 'virtserialport,chardev=vdagent,id=vdagent,name=com.redhat.spice.0',
         '-fsdev', "local,id=fsdev0,path=$($scratch.Replace(',', ',,')),security_model=mapped-xattr",
         '-device', 'virtio-9p-pci,fsdev=fsdev0,mount_tag=shared',
@@ -94,6 +93,11 @@ try {
         if (($in.ReadLine() | ConvertFrom-Json).error) { throw 'QMP negotiation failed' }
         $out.WriteLine('{"execute":"query-uuid"}')
         if (($in.ReadLine() | ConvertFrom-Json).return.UUID -ne $id) { throw 'QMP identity mismatch' }
+        $out.WriteLine('{"execute":"query-mice"}')
+        $mice = ($in.ReadLine() | ConvertFrom-Json).return
+        if (!$mice -or ($mice | Where-Object absolute) -or !($mice | Where-Object current)) {
+            throw 'Expected a relative mouse with clipboard sharing enabled and no USB tablet'
+        }
         $out.WriteLine('{"execute":"cont"}')
         Start-Sleep -Seconds 5
         $out.WriteLine('{"execute":"quit"}')

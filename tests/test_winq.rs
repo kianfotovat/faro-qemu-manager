@@ -44,7 +44,7 @@ fn accelerated_wizard_preserves_launcher_contract_and_boot_order() {
     assert_eq!(values(&args, "-vga"), ["none"]);
     assert_eq!(values(&args, "-display"), ["sdl,gl=on,grab-mod=rctrl"]);
     assert_eq!(values(&args, "-L"), ["share"]);
-    assert_eq!(values(&args, "-chardev"), ["qemu-vdagent,id=vdagent,name=vdagent,clipboard=on"]);
+    assert_eq!(values(&args, "-chardev"), ["qemu-vdagent,id=vdagent,name=vdagent,clipboard=on,mouse=off"]);
     let devices = values(&args, "-device");
     assert!(devices.contains(&"virtio-vga-gl,blob=on,hostmem=4G,venus=on,xres=1920,yres=1080"));
     assert!(devices.contains(&"virtserialport,chardev=vdagent,id=vdagent,name=com.redhat.spice.0"));
